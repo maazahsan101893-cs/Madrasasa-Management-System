@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createInitialSeedDataset } from '../data/seedData';
+import {
+  buildAcademicYearId,
+  buildAuditLogPayload,
+  clampInt,
+  clampNumber,
+  createEmptyDataset,
+  removeClassFromDataset,
+  removeCourseFromDataset,
+  removeStudentFromDataset,
+  removeTeacherFromDataset,
+  sanitizeUpdatePatch,
+  stripUndefinedDeep,
+} from './firestorePayloads';
+
+test('createEmptyDataset returns empty collections and zeroed settings', () => {
+  const ds = createEmptyDataset('u_1');
+  assert.equal(ds.students.length, 0);
+  assert.equal(ds.teachers.length, 0);
+  assert.equal(ds.academicYears.length, 0);
+  assert.equal(ds.classes.length, 0);
+  assert.equal(ds.settings.id, 'global');
+  assert.equal(ds.settings.weeklyWeight, 0);
+  assert.equal(ds.settings.midtermWeight, 0);
+  assert.equal(ds.settings.finalWeight, 0);
+  assert.equal(ds.settings.mcqNegativeMarking, false);
+  assert.equal(ds.settings.mcqNegativePenalty, 0);
+  assert.equal(ds.settings.consecutiveAbsenceThreshold, 0);
+  assert.equal(ds.settings.examsPerYear, 0);
+  assert.equal(ds.settings.autoBackupEnabled, false);
+  assert.equal(ds.settings.updatedByUid, 'u_1');
+});
+
+test('removeStudentFromDataset removes student and dependent attendance, marks, and results', () => {
+  const seed = createInitialSeedDataset();
+  const next = removeStudentFromDataset(seed, 'std_ayesha');
+  assert.equal(next.students.some((s) => s.id === 'std_ayesha'), false);
+  assert.equal(next.attendance.some((a) => a.studentId === 'std_ayesha'), false);
+  assert.equal(next.marks.some((m) => m.studentId === 'std_ayesha'), false);
+  assert.equal(next.results.some((r) => r.studentId === 'std_ayesha'), false);
+  assert.equal(next.students.some((s) => s.id === 'std_fatima'), true);
+});
+
+test('removeTeacherFromDataset removes teacher and unassigns them from classes and courses', () => {
+  const seed = createInitialSeedDataset();
+  const next = removeTeacherFromDataset(seed, 'tch_amna');
+  assert.equal(next.teachers.some((t) => t.id === 'tch_amna'), false);
+  assert.equal(next.classes.some((c) => c.teacherIds.includes('tch_amna')), false);
+  assert.equal(next.courses.some((c) => c.teacherIds.includes('tch_amna')), false);
+  assert.equal(next.teachers.some((t) => t.id === 'tch_hafsa'), true);
+});
+
+test('removeClassFromDataset removes class, cleans references, and deletes class-scoped records', () => {
+  const seed = createInitialSeedDataset();
+  const targetClassId = seed.classes[0].id;
+  const targetStudents = seed.students.filter((s) => s.classId === targetClassId).map((s) => s.id);
+  assert.ok(targetStudents.length > 0);
+
+  const next = removeClassFromDataset(seed, targetClassId);
+  assert.equal(next.classes.some((c) => c.id === targetClassId), false);
+  assert.equal(next.courses.some((c) => c.classIds.includes(targetClassId)), false);
+  assert.equal(next.teachers.some((t) => t.assignedClassIds.includes(targetClassId)), false);
+  assert.equal(next.students.some((s) => s.classId === targetClassId), false);
+  assert.equal(next.syllabus.some((s) => s.classId === targetClassId), false);
+  assert.equal(next.attendance.some((a) => a.classId === targetClassId), false);
+  assert.equal(next.weeklyTests.some((w) => w.classId === targetClassId), false);
+  assert.equal(next.examinations.some((e) => e.classId === targetClassId), false);
+  assert.equal(next.marks.some((m) => m.classId === targetClassId), false);
+  assert.equal(next.results.some((r) => r.classId === targetClassId), false);
+  assert.equal(next.questionBank.some((q) => q.classId === targetClassId), false);
+  assert.equal(next.generatedPapers.some((p) => p.classId === targetClassId), false);
+  assert.equal(next.answerSheets.some((s) => s.classId === targetClassId), false);
+});
+
+test('removeCourseFromDataset removes course, cleans references, and deletes course-scoped records', () => {
+  const seed = createInitialSeedDataset();
+  const targetCourseId = seed.courses[0].id;
+
+  const next = removeCourseFromDataset(seed, targetCourseId);
+  assert.equal(next.courses.some((c) => c.id === targetCourseId), false);
+  assert.equal(next.classes.some((c) => c.courseIds.includes(targetCourseId)), false);
+  assert.equal(next.teachers.some((t) => t.assignedCourseIds.includes(targetCourseId)), false);
+  assert.equal(next.syllabus.some((s) => s.courseId === targetCourseId), false);
+  assert.equal(next.weeklyTests.some((w) => w.courseId === targetCourseId), false);
+  assert.equal(next.examinations.some((e) => e.courseId === targetCourseId), false);
+  assert.equal(next.marks.some((m) => m.courseId === targetCourseId), false);
+  assert.equal(next.questionBank.some((q) => q.courseId === targetCourseId), false);
+  assert.equal(next.generatedPapers.some((p) => p.courseId === targetCourseId), false);
+  assert.equal(next.answerSheets.some((s) => s.courseId === targetCourseId), false);
+});
+
+test('sanitizeUpdatePatch strips immutable fields and undefined values', () => {
+  const clean = sanitizeUpdatePatch(
+    {
+      id: 'std_ayesha',
+      studentCode: 'JSF-2026-0001',
+      name: 'Ayesha Bint Tariq',
+      remarks: undefined,
+      status: 'archived',
+      createdAt: 'fake',
+      updatedAt: 'fake',
+    },
+    ['id', 'studentCode', 'createdAt', 'updatedAt']
+  );
+  assert.deepEqual(clean, {
+    name: 'Ayesha Bint Tariq',
+    status: 'archived',
+  });
+});
+
+test('buildAcademicYearId creates deterministic valid Firestore document IDs', () => {
+  assert.equal(buildAcademicYearId('2027-2028'), 'ay_2027_2028');
+  assert.equal(buildAcademicYearId('  2028 / 2029  '), 'ay_2028_2029');
+  assert.match(buildAcademicYearId('2027-2028'), /^[a-zA-Z0-9_-]+$/);
+});
+
+test('clampInt and clampNumber enforce bounds for Firestore rules checks', () => {
+  assert.equal(clampInt(6.7, 1, 12, 6), 7);
+  assert.equal(clampInt(0, 1, 12, 6), 1);
+  assert.equal(clampInt(99, 1, 12, 6), 12);
+  assert.equal(clampInt(Number.NaN, 1, 12, 6), 6);
+  assert.equal(clampNumber(120, 0, 100, 0), 100);
+  assert.equal(clampNumber(-2, 0, 5, 0), 0);
+  assert.equal(clampNumber(Number.NaN, 0, 100, 10), 10);
+});
+
+test('buildAuditLogPayload guarantees non-empty bounded fields for Firestore rules', () => {
+  const payload = buildAuditLogPayload({
+    id: 'aud_123_abc',
+    action: '  ',
+    entityType: '  ',
+    entityId: '   ',
+    actorUid: 'uid_123',
+    actorRole: 'admin',
+    details: 'x'.repeat(500),
+  });
+  assert.equal(payload.id, 'aud_123_abc');
+  assert.equal(payload.action, 'SYSTEM_ACTION');
+  assert.equal(payload.entityType, 'system');
+  assert.equal(payload.entityId, 'global');
+  assert.equal(payload.details.length, 300);
+});
+
+test('stripUndefinedDeep removes nested undefined properties from arrays and objects', () => {
+  const cleaned = stripUndefinedDeep({
+    title: 'Exam',
+    optionalField: undefined,
+    questions: [
+      { id: 'q1', sourceQuestionId: undefined, marks: 5 },
+      { id: 'q2', sourceQuestionId: 'qb_1', marks: 2 },
+    ],
+  });
+  assert.deepEqual(cleaned, {
+    title: 'Exam',
+    questions: [
+      { id: 'q1', marks: 5 },
+      { id: 'q2', sourceQuestionId: 'qb_1', marks: 2 },
+    ],
+  });
+});

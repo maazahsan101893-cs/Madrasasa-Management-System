@@ -1,0 +1,2014 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { createInitialSeedDataset, type AppDataset } from '../data/seedData';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGooglePopup,
+  signOutFirebase,
+  storage,
+  testConnection,
+} from '../lib/firebase';
+import type {
+  AcademicYear,
+  AnswerSheet,
+  AttendanceRecord,
+  AttendanceStatus,
+  AuditLog,
+  BackupSnapshot,
+  CompiledResult,
+  Course,
+  Examination,
+  GeneratedPaper,
+  MadrassaClass,
+  MarkEntry,
+  NotificationItem,
+  QuestionBankItem,
+  Student,
+  SyllabusItem,
+  SystemSettings,
+  Teacher,
+  UserProfile,
+  UserRole,
+  WeeklyTest,
+} from '../types';
+import {
+  assignClassPositions,
+  calculateMonthlyAttendancePercentage,
+  calculateWeightedResult,
+  detectConsecutiveAbsences,
+  generateStudentId,
+  getNextRollNumber,
+} from '../utils/academicLogic';
+import {
+  buildAcademicYearId,
+  buildAuditLogPayload,
+  clampInt,
+  clampNumber,
+  createEmptyDataset,
+  removeClassFromDataset,
+  removeCourseFromDataset,
+  removeStudentFromDataset,
+  removeTeacherFromDataset,
+  sanitizeUpdatePatch,
+  stripUndefinedDeep,
+} from '../utils/firestorePayloads';
+
+const BOOTSTRAPPED_ADMIN_EMAIL = 'maaz.ahsan0017@gmail.com';
+
+interface DataContextValue extends AppDataset {
+  authReady: boolean;
+  firebaseUser: User | null;
+  userProfile: UserProfile | null;
+  isSandbox: boolean;
+  sandboxRole: Exclude<UserRole, 'pending'>;
+  activeRole: UserRole;
+  activeYearId: string;
+  loadingData: boolean;
+  connectionOnline: boolean;
+  toast: { type: 'success' | 'error'; message: string } | null;
+  clearToast: () => void;
+  showToast: (type: 'success' | 'error', message: string) => void;
+  setActiveYearId: (id: string) => void;
+  enterSandbox: (role: Exclude<UserRole, 'pending'>) => void;
+  exitSandbox: () => void;
+  signInGoogle: () => Promise<void>;
+  signOut: () => Promise<void>;
+  refreshLiveData: () => Promise<void>;
+  seedInitialFirestore: () => Promise<void>;
+
+  // Core CRUD & Workflow Actions
+  admitStudent: (input: Omit<Student, 'id' | 'studentCode' | 'rollNumber' | 'status'> & { photoFile?: File | null }) => Promise<Student>;
+  updateStudent: (id: string, patch: Partial<Student>) => Promise<void>;
+  deleteStudent: (id: string) => Promise<void>;
+  createClass: (input: Omit<MadrassaClass, 'id'>) => Promise<void>;
+  updateClass: (id: string, patch: Partial<MadrassaClass>) => Promise<void>;
+  deleteClass: (id: string) => Promise<void>;
+  createCourse: (input: Omit<Course, 'id'>) => Promise<void>;
+  updateCourse: (id: string, patch: Partial<Course>) => Promise<void>;
+  deleteCourse: (id: string) => Promise<void>;
+  addSyllabusTopic: (input: Omit<SyllabusItem, 'id'>) => Promise<void>;
+  updateSyllabusProgress: (id: string, completedChapters: number, completed: boolean) => Promise<void>;
+  saveDailyAttendance: (params: {
+    classId: string;
+    date: string;
+    entries: Array<{ studentId: string; status: AttendanceStatus; remarks?: string }>;
+  }) => Promise<void>;
+  createWeeklyTest: (input: Omit<WeeklyTest, 'id' | 'teacherUid'>) => Promise<void>;
+  createExamination: (input: Omit<Examination, 'id'>) => Promise<void>;
+  saveMarksBatch: (params: {
+    assessmentType: 'weekly' | 'exam';
+    assessmentId: string;
+    classId: string;
+    courseId: string;
+    totalMarks: number;
+    passingMarks: number;
+    entries: Array<{ studentId: string; obtainedMarks: number; teacherRemarks?: string }>;
+    submitToAdmin: boolean;
+  }) => Promise<void>;
+  compileClassResults: (classId: string) => Promise<void>;
+  reviewResultApproval: (resultId: string, approvalStatus: 'approved' | 'rejected') => Promise<void>;
+  addQuestionBankItem: (input: Omit<QuestionBankItem, 'id' | 'teacherUid'>) => Promise<void>;
+  saveGeneratedPaper: (paper: Omit<GeneratedPaper, 'id' | 'teacherUid'>) => Promise<GeneratedPaper>;
+  togglePaperApproval: (paperId: string, approved: boolean) => Promise<void>;
+  saveAnswerSheet: (sheet: Omit<AnswerSheet, 'id' | 'teacherUid'>) => Promise<void>;
+  finalizeAnswerSheetMarks: (sheetId: string, finalMarks: number, feedback: string) => Promise<void>;
+  createTeacherRecord: (input: Omit<Teacher, 'id'>) => Promise<void>;
+  deleteTeacherRecord: (id: string) => Promise<void>;
+  deleteUserProfile: (uid: string) => Promise<void>;
+  assignUserRole: (uid: string, role: UserRole, assignedClassIds: string[], assignedCourseIds: string[], linkedStudentIds: string[]) => Promise<void>;
+  createAcademicYear: (input: Omit<AcademicYear, 'id'>) => Promise<void>;
+  setAcademicYearStatus: (yearId: string, status: AcademicYear['status']) => Promise<void>;
+  updateSystemSettings: (patch: Partial<SystemSettings>) => Promise<void>;
+  triggerBackup: () => Promise<BackupSnapshot>;
+  createNotification: (input: Omit<NotificationItem, 'id' | 'read' | 'createdByUid'>) => Promise<void>;
+  markNotificationRead: (id: string) => Promise<void>;
+  allUsers: UserProfile[];
+}
+
+const DataContext = createContext<DataContextValue | null>(null);
+
+function makeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+export function DataProvider({ children }: { children: React.ReactNode }) {
+  const [seedState, setSeedState] = useState<AppDataset>(() => createInitialSeedDataset());
+  const [liveState, setLiveState] = useState<AppDataset>(() => createEmptyDataset());
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isSandbox, setIsSandbox] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('autostart') === '1' || params.get('demo') !== null;
+    }
+    return false;
+  });
+  const [sandboxRole, setSandboxRole] = useState<Exclude<UserRole, 'pending'>>(() => {
+    if (typeof window !== 'undefined') {
+      const role = new URLSearchParams(window.location.search).get('demo');
+      if (role === 'teacher' || role === 'guardian' || role === 'admin') return role;
+    }
+    return 'admin';
+  });
+
+  const [activeYearId, setActiveYearId] = useState<string>(() =>
+    isSandbox
+      ? seedState.academicYears.find((y) => y.status === 'active')?.id ||
+        seedState.academicYears[0]?.id ||
+        ''
+      : ''
+  );
+  const isSandboxRef = useRef(isSandbox);
+  useEffect(() => {
+    isSandboxRef.current = isSandbox;
+  }, [isSandbox]);
+  const [loadingData, setLoadingData] = useState(false);
+  const [connectionOnline, setConnectionOnline] = useState(true);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const showToast = useCallback((type: 'success' | 'error', message: string) => {
+    setToast({ type, message });
+  }, []);
+
+  const clearToast = useCallback(() => setToast(null), []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 4500);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  // Startup Firestore connectivity verification
+  useEffect(() => {
+    testConnection().then((res) => setConnectionOnline(res.online));
+  }, []);
+
+  const currentDataset = isSandbox ? seedState : liveState;
+  const activeRole: UserRole = isSandbox
+    ? sandboxRole
+    : userProfile?.role || 'pending';
+
+  const currentActorUid = isSandbox
+    ? sandboxRole === 'admin'
+      ? 'demo_admin'
+      : sandboxRole === 'teacher'
+      ? 'demo_teacher'
+      : 'demo_guardian'
+    : firebaseUser?.uid || 'anonymous';
+
+  const appendAudit = useCallback(
+    async (action: string, entityType: string, entityId: string, details: string) => {
+      const logId = makeId('aud');
+      const isBootstrappedEmail =
+        firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+        firebaseUser?.emailVerified;
+      const role: 'admin' | 'teacher' | 'guardian' =
+        activeRole === 'admin' || isBootstrappedEmail
+          ? 'admin'
+          : activeRole === 'teacher'
+          ? 'teacher'
+          : 'guardian';
+
+      if (isSandbox) {
+        const sandboxPayload = buildAuditLogPayload({
+          id: logId,
+          action,
+          entityType,
+          entityId,
+          actorUid: currentActorUid,
+          actorRole: role,
+          details,
+        });
+        setSeedState((prev) => ({
+          ...prev,
+          auditLogs: [sandboxPayload, ...prev.auditLogs],
+        }));
+        return;
+      }
+      if (!firebaseUser) return;
+      const payload = buildAuditLogPayload({
+        id: logId,
+        action,
+        entityType,
+        entityId,
+        actorUid: firebaseUser.uid,
+        actorRole: role,
+        details,
+      });
+      try {
+        await setDoc(doc(db, 'auditLogs', payload.id), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          auditLogs: [payload, ...prev.auditLogs],
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `auditLogs/${payload.id}`);
+      }
+    },
+    [activeRole, currentActorUid, firebaseUser, isSandbox]
+  );
+
+  const loadLiveFirestore = useCallback(async (profile: UserProfile) => {
+    if (profile.role === 'pending') return;
+    setLoadingData(true);
+    try {
+      const isAdmin = profile.role === 'admin';
+      const isTeacher = profile.role === 'teacher';
+      const isGuardian = profile.role === 'guardian';
+
+      const fetchSafe = async <T,>(path: string, qRef = query(collection(db, path), limit(150))): Promise<T[]> => {
+        try {
+          const snap = await getDocs(qRef);
+          return snap.docs.map((d) => d.data() as T);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.LIST, path);
+        }
+      };
+
+      const academicYears = await fetchSafe<AcademicYear>('academicYears');
+      const courses = isTeacher && profile.assignedCourseIds.length > 0
+        ? await fetchSafe<Course>('courses', query(collection(db, 'courses'), where('id', 'in', profile.assignedCourseIds.slice(0, 10)), limit(50)))
+        : await fetchSafe<Course>('courses');
+
+      const classes = isTeacher && profile.assignedClassIds.length > 0
+        ? await fetchSafe<MadrassaClass>('classes', query(collection(db, 'classes'), where('id', 'in', profile.assignedClassIds.slice(0, 10)), limit(50)))
+        : await fetchSafe<MadrassaClass>('classes');
+
+      let students: Student[] = [];
+      if (isAdmin) {
+        students = await fetchSafe<Student>('students');
+      } else if (isTeacher && profile.assignedClassIds.length > 0) {
+        students = await fetchSafe<Student>('students', query(collection(db, 'students'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)));
+      } else if (isGuardian) {
+        students = await fetchSafe<Student>('students', query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20)));
+      }
+
+      const teachers = isAdmin
+        ? await fetchSafe<Teacher>('teachers')
+        : isTeacher
+        ? await fetchSafe<Teacher>('teachers', query(collection(db, 'teachers'), where('uid', '==', profile.uid), limit(10)))
+        : [];
+
+      const syllabus = isTeacher && profile.assignedClassIds.length > 0
+        ? await fetchSafe<SyllabusItem>('syllabus', query(collection(db, 'syllabus'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)))
+        : await fetchSafe<SyllabusItem>('syllabus');
+
+      let attendance: AttendanceRecord[] = [];
+      if (isAdmin) {
+        attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), limit(200)));
+      } else if (isTeacher && profile.assignedClassIds.length > 0) {
+        attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200)));
+      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
+        attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), limit(200)));
+      }
+
+      const weeklyTests = isTeacher && profile.assignedClassIds.length > 0
+        ? await fetchSafe<WeeklyTest>('weeklyTests', query(collection(db, 'weeklyTests'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+        : await fetchSafe<WeeklyTest>('weeklyTests');
+
+      const examinations = isTeacher && profile.assignedClassIds.length > 0
+        ? await fetchSafe<Examination>('examinations', query(collection(db, 'examinations'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+        : await fetchSafe<Examination>('examinations');
+
+      let marks: MarkEntry[] = [];
+      if (isAdmin) {
+        marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), limit(200)));
+      } else if (isTeacher && profile.assignedClassIds.length > 0) {
+        marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200)));
+      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
+        marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), where('status', '==', 'approved'), limit(200)));
+      }
+
+      let results: CompiledResult[] = [];
+      if (isAdmin) {
+        results = await fetchSafe<CompiledResult>('results');
+      } else if (isTeacher && profile.assignedClassIds.length > 0) {
+        results = await fetchSafe<CompiledResult>('results', query(collection(db, 'results'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)));
+      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
+        results = await fetchSafe<CompiledResult>('results', query(collection(db, 'results'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), where('approvalStatus', '==', 'approved'), limit(50)));
+      }
+
+      const questionBank = isAdmin
+        ? await fetchSafe<QuestionBankItem>('questionBank')
+        : isTeacher && profile.assignedCourseIds.length > 0
+        ? await fetchSafe<QuestionBankItem>('questionBank', query(collection(db, 'questionBank'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(150)))
+        : [];
+
+      const generatedPapers = isAdmin
+        ? await fetchSafe<GeneratedPaper>('generatedPapers')
+        : isTeacher && profile.assignedCourseIds.length > 0
+        ? await fetchSafe<GeneratedPaper>('generatedPapers', query(collection(db, 'generatedPapers'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(100)))
+        : [];
+
+      const answerSheets = isAdmin
+        ? await fetchSafe<AnswerSheet>('answerSheets')
+        : isTeacher && profile.assignedClassIds.length > 0
+        ? await fetchSafe<AnswerSheet>('answerSheets', query(collection(db, 'answerSheets'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+        : [];
+
+      const notifications = isAdmin
+        ? await fetchSafe<NotificationItem>('notifications')
+        : await fetchSafe<NotificationItem>('notifications', query(collection(db, 'notifications'), where('targetRole', 'in', ['all', profile.role]), limit(60)));
+
+      const auditLogs = isAdmin ? await fetchSafe<AuditLog>('auditLogs', query(collection(db, 'auditLogs'), limit(100))) : [];
+      const backups = isAdmin ? await fetchSafe<BackupSnapshot>('backups', query(collection(db, 'backups'), limit(30))) : [];
+      const usersList = isAdmin ? await fetchSafe<UserProfile>('users') : [];
+
+      let settings: SystemSettings = createEmptyDataset(profile.uid).settings;
+      if (isAdmin || isTeacher) {
+        try {
+          const settingsSnap = await getDoc(doc(db, 'systemSettings', 'global'));
+          if (settingsSnap.exists()) {
+            settings = settingsSnap.data() as SystemSettings;
+          }
+        } catch {
+          // Use default if not initialized yet
+        }
+      }
+
+      const activeYr = academicYears.find((y) => y.status === 'active') || academicYears[0];
+      setActiveYearId(activeYr?.id || '');
+
+      setAllUsers(usersList);
+      setLiveState({
+        academicYears,
+        classes,
+        courses,
+        teachers,
+        students,
+        syllabus,
+        attendance,
+        weeklyTests,
+        examinations,
+        marks,
+        results,
+        questionBank,
+        generatedPapers,
+        answerSheets,
+        notifications,
+        auditLogs,
+        settings,
+        backups,
+      });
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  // Auth readiness gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setUserProfile(null);
+        setLiveState(createEmptyDataset());
+        setAllUsers([]);
+        if (!isSandboxRef.current) {
+          setActiveYearId('');
+        }
+        setAuthReady(true);
+        return;
+      }
+
+      isSandboxRef.current = false;
+      setIsSandbox(false);
+      try {
+        const userRef = doc(db, 'users', user.uid);
+        const snap = await getDoc(userRef);
+        const isBootstrappedAdmin =
+          user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
+          user.emailVerified;
+
+        if (snap.exists()) {
+          let existingProfile = snap.data() as UserProfile;
+          if (isBootstrappedAdmin && (existingProfile.role !== 'admin' || existingProfile.status !== 'active')) {
+            await updateDoc(userRef, {
+              role: 'admin',
+              status: 'active',
+              updatedAt: serverTimestamp(),
+            });
+            existingProfile = { ...existingProfile, role: 'admin', status: 'active' };
+          }
+          if (isBootstrappedAdmin) {
+            const adminMarkerRef = doc(db, 'admins', user.uid);
+            const adminMarkerSnap = await getDoc(adminMarkerRef);
+            if (!adminMarkerSnap.exists()) {
+              await setDoc(adminMarkerRef, {
+                uid: user.uid,
+                email: user.email || BOOTSTRAPPED_ADMIN_EMAIL,
+                grantedAt: serverTimestamp(),
+              });
+            }
+          }
+          setUserProfile(existingProfile);
+          await loadLiveFirestore(existingProfile);
+        } else {
+          const newProfile: UserProfile = {
+            uid: user.uid,
+            displayName: user.displayName || user.email || 'Jamia Member',
+            email: user.email || '',
+            role: isBootstrappedAdmin ? 'admin' : 'pending',
+            assignedClassIds: [],
+            assignedCourseIds: [],
+            linkedStudentIds: [],
+            preferredLanguage: 'en',
+            status: 'active',
+          };
+          await setDoc(userRef, {
+            ...newProfile,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (isBootstrappedAdmin) {
+            await setDoc(doc(db, 'admins', user.uid), {
+              uid: user.uid,
+              email: user.email || BOOTSTRAPPED_ADMIN_EMAIL,
+              grantedAt: serverTimestamp(),
+            });
+          }
+          setUserProfile(newProfile);
+          await loadLiveFirestore(newProfile);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+      } finally {
+        setAuthReady(true);
+      }
+    });
+    return unsub;
+  }, [loadLiveFirestore]);
+
+  const refreshLiveData = useCallback(async () => {
+    if (userProfile && !isSandbox) {
+      await loadLiveFirestore(userProfile);
+    }
+  }, [isSandbox, loadLiveFirestore, userProfile]);
+
+  const enterSandbox = (role: Exclude<UserRole, 'pending'>) => {
+    isSandboxRef.current = true;
+    setSandboxRole(role);
+    setActiveYearId(
+      seedState.academicYears.find((y) => y.status === 'active')?.id ||
+        seedState.academicYears[0]?.id ||
+        ''
+    );
+    setIsSandbox(true);
+  };
+
+  const exitSandbox = () => {
+    isSandboxRef.current = false;
+    setIsSandbox(false);
+    const activeYr = liveState.academicYears.find((y) => y.status === 'active') || liveState.academicYears[0];
+    setActiveYearId(activeYr?.id || '');
+  };
+
+  const signInGoogle = async () => {
+    await signInWithGooglePopup();
+  };
+
+  const signOut = async () => {
+    setIsSandbox(false);
+    setActiveYearId('');
+    await signOutFirebase();
+  };
+
+  const seedInitialFirestore = async () => {
+    if (!firebaseUser || activeRole !== 'admin') return;
+    const seed = createInitialSeedDataset(firebaseUser.uid);
+    try {
+      const existingYears = new Set(liveState.academicYears.map((y) => y.id));
+      const existingClasses = new Set(liveState.classes.map((c) => c.id));
+      const existingCourses = new Set(liveState.courses.map((c) => c.id));
+      const existingTeachers = new Set(liveState.teachers.map((t) => t.id));
+      const existingStudents = new Set(liveState.students.map((s) => s.id));
+      const existingSyllabus = new Set(liveState.syllabus.map((s) => s.id));
+      const existingQb = new Set(liveState.questionBank.map((q) => q.id));
+
+      const batch = writeBatch(db);
+      for (const y of seed.academicYears) {
+        if (!existingYears.has(y.id)) {
+          batch.set(doc(db, 'academicYears', y.id), { ...y, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const c of seed.classes) {
+        if (!existingClasses.has(c.id)) {
+          batch.set(doc(db, 'classes', c.id), { ...c, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const crs of seed.courses) {
+        if (!existingCourses.has(crs.id)) {
+          batch.set(doc(db, 'courses', crs.id), { ...crs, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const tch of seed.teachers) {
+        if (!existingTeachers.has(tch.id)) {
+          batch.set(doc(db, 'teachers', tch.id), { ...tch, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const s of seed.students) {
+        if (!existingStudents.has(s.id)) {
+          batch.set(doc(db, 'students', s.id), { ...s, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const syl of seed.syllabus) {
+        if (!existingSyllabus.has(syl.id)) {
+          batch.set(doc(db, 'syllabus', syl.id), { ...syl, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      for (const qb of seed.questionBank) {
+        if (!existingQb.has(qb.id)) {
+          batch.set(doc(db, 'questionBank', qb.id), { ...qb, teacherUid: firebaseUser.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        }
+      }
+      const settingsSnap = await getDoc(doc(db, 'systemSettings', 'global'));
+      if (!settingsSnap.exists()) {
+        batch.set(doc(db, 'systemSettings', 'global'), {
+          ...seed.settings,
+          updatedByUid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      await loadLiveFirestore(userProfile!);
+      showToast('success', 'Initial Jamia curriculum & records seeded to Firestore.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'seedInitialFirestore');
+    }
+  };
+
+  const admitStudent: DataContextValue['admitStudent'] = async (input) => {
+    const yearObj = currentDataset.academicYears.find((y) => y.id === input.academicYearId);
+    const studentCode = generateStudentId(
+      yearObj?.label || '2026-2027',
+      currentDataset.students.map((s) => s.studentCode)
+    );
+    const rollNumber = clampInt(
+      getNextRollNumber(input.classId, input.academicYearId, currentDataset.students),
+      1,
+      99999,
+      1
+    );
+    const id = makeId('std');
+
+    let photoUrl = input.photoUrl || '';
+    if (!isSandbox && input.photoFile && firebaseUser) {
+      const photoRef = ref(storage, `students/${id}/${input.photoFile.name}`);
+      await uploadBytes(photoRef, input.photoFile);
+      photoUrl = await getDownloadURL(photoRef);
+    }
+
+    const { photoFile: _ignored, ...rest } = input;
+    const student: Student = stripUndefinedDeep({
+      ...rest,
+      id,
+      studentCode,
+      rollNumber,
+      name: rest.name.trim().slice(0, 120),
+      guardianName: rest.guardianName.trim().slice(0, 120),
+      dob: rest.dob ? rest.dob.slice(0, 20) : undefined,
+      address: rest.address ? rest.address.slice(0, 300) : undefined,
+      phone: rest.phone ? rest.phone.slice(0, 40) : undefined,
+      guardianPhone: rest.guardianPhone ? rest.guardianPhone.slice(0, 40) : undefined,
+      remarks: rest.remarks ? rest.remarks.slice(0, 500) : undefined,
+      admissionDate: rest.admissionDate.slice(0, 20),
+      photoUrl: photoUrl.slice(0, 590),
+      status: 'active',
+    });
+
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, students: [student, ...prev.students] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'students', id), {
+          ...student,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        const enrollmentId = makeId('enr');
+        await setDoc(doc(db, 'enrollments', enrollmentId), {
+          id: enrollmentId,
+          studentId: id,
+          classId: student.classId,
+          academicYearId: student.academicYearId,
+          rollNumber,
+          status: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, students: [student, ...prev.students] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `students/${id}`);
+      }
+    }
+    await appendAudit('STUDENT_ADMITTED', 'students', id, `Admitted ${student.name} (${student.studentCode})`);
+    return student;
+  };
+
+  const updateStudent = async (id: string, patch: Partial<Student>) => {
+    const cleanPatch = sanitizeUpdatePatch(patch, ['id', 'studentCode', 'createdAt', 'updatedAt']);
+    if (Object.keys(cleanPatch).length === 0) return;
+
+    if (typeof cleanPatch.name === 'string') cleanPatch.name = cleanPatch.name.trim().slice(0, 120);
+    if (typeof cleanPatch.guardianName === 'string') cleanPatch.guardianName = cleanPatch.guardianName.trim().slice(0, 120);
+    if (typeof cleanPatch.dob === 'string') cleanPatch.dob = cleanPatch.dob.slice(0, 20);
+    if (typeof cleanPatch.address === 'string') cleanPatch.address = cleanPatch.address.slice(0, 300);
+    if (typeof cleanPatch.phone === 'string') cleanPatch.phone = cleanPatch.phone.slice(0, 40);
+    if (typeof cleanPatch.guardianPhone === 'string') cleanPatch.guardianPhone = cleanPatch.guardianPhone.slice(0, 40);
+    if (typeof cleanPatch.remarks === 'string') cleanPatch.remarks = cleanPatch.remarks.slice(0, 500);
+    if (typeof cleanPatch.admissionDate === 'string') cleanPatch.admissionDate = cleanPatch.admissionDate.slice(0, 20);
+    if (typeof cleanPatch.photoUrl === 'string') cleanPatch.photoUrl = cleanPatch.photoUrl.slice(0, 590);
+
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        students: prev.students.map((s) => (s.id === id ? { ...s, ...cleanPatch } : s)),
+      }));
+    } else {
+      const existing = liveState.students.find((s) => s.id === id);
+      if (!existing) {
+        throw new Error('Student record not found in database.');
+      }
+      if (cleanPatch.rollNumber !== undefined) {
+        cleanPatch.rollNumber = clampInt(Number(cleanPatch.rollNumber), 1, 99999, existing.rollNumber);
+      }
+      const merged = { ...existing, ...cleanPatch } as Student;
+      try {
+        await updateDoc(doc(db, 'students', id), {
+          ...cleanPatch,
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          students: prev.students.map((s) => (s.id === id ? merged : s)),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `students/${id}`);
+      }
+    }
+    await appendAudit('STUDENT_UPDATED', 'students', id, `Updated student ${id}`);
+  };
+
+  const deleteStudent = async (id: string) => {
+    if (isSandbox) {
+      setSeedState((prev) => removeStudentFromDataset(prev, id));
+    } else {
+      try {
+        const enrollmentSnap = await getDocs(
+          query(collection(db, 'enrollments'), where('studentId', '==', id), limit(50))
+        );
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'students', id));
+        for (const enrDoc of enrollmentSnap.docs) {
+          batch.delete(enrDoc.ref);
+        }
+        for (const a of liveState.attendance.filter((x) => x.studentId === id)) {
+          batch.delete(doc(db, 'attendance', a.id));
+        }
+        for (const m of liveState.marks.filter((x) => x.studentId === id)) {
+          batch.delete(doc(db, 'marks', m.id));
+        }
+        for (const r of liveState.results.filter((x) => x.studentId === id)) {
+          batch.delete(doc(db, 'results', r.id));
+        }
+        for (const s of liveState.answerSheets.filter((x) => x.studentId === id)) {
+          batch.delete(doc(db, 'answerSheets', s.id));
+        }
+        await batch.commit();
+        setLiveState((prev) => removeStudentFromDataset(prev, id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `students/${id}`);
+      }
+    }
+    await appendAudit('STUDENT_DELETED', 'students', id, `Deleted student ${id}`);
+  };
+
+  const createClass = async (input: Omit<MadrassaClass, 'id'>) => {
+    const id = makeId('cls');
+    const item: MadrassaClass = stripUndefinedDeep({
+      ...input,
+      id,
+      capacity: input.capacity !== undefined ? clampInt(input.capacity, 1, 500, 35) : undefined,
+    });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, classes: [...prev.classes, item] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'classes', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, classes: [...prev.classes, item] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `classes/${id}`);
+      }
+    }
+    await appendAudit('CLASS_CREATED', 'classes', id, `Created class ${item.nameEn}`);
+  };
+
+  const updateClass = async (id: string, patch: Partial<MadrassaClass>) => {
+    const cleanPatch = sanitizeUpdatePatch(patch, ['id', 'createdAt', 'updatedAt']);
+    if (Object.keys(cleanPatch).length === 0) return;
+
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) => (c.id === id ? { ...c, ...cleanPatch } : c)),
+      }));
+    } else {
+      const existing = liveState.classes.find((c) => c.id === id);
+      if (!existing) return;
+      if (cleanPatch.capacity !== undefined) {
+        cleanPatch.capacity = clampInt(Number(cleanPatch.capacity), 1, 500, existing.capacity || 35);
+      }
+      const merged = { ...existing, ...cleanPatch } as MadrassaClass;
+      try {
+        await updateDoc(doc(db, 'classes', id), { ...cleanPatch, updatedAt: serverTimestamp() });
+        setLiveState((prev) => ({
+          ...prev,
+          classes: prev.classes.map((c) => (c.id === id ? merged : c)),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `classes/${id}`);
+      }
+    }
+  };
+
+  const commitBatchQueue = async (ops: Array<(batch: ReturnType<typeof writeBatch>) => void>) => {
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const apply of ops.slice(i, i + 400)) {
+        apply(batch);
+      }
+      await batch.commit();
+    }
+  };
+
+  const deleteClass = async (id: string) => {
+    if (activeRole !== 'admin') {
+      throw new Error('Only Admin can delete classes.');
+    }
+    if (isSandbox) {
+      setSeedState((prev) => removeClassFromDataset(prev, id));
+    } else {
+      try {
+        const deletedStudentIds = new Set(
+          liveState.students.filter((s) => s.classId === id).map((s) => s.id)
+        );
+        const enrollmentSnap = await getDocs(
+          query(collection(db, 'enrollments'), where('classId', '==', id), limit(200))
+        );
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        ops.push((b) => b.delete(doc(db, 'classes', id)));
+        for (const enrDoc of enrollmentSnap.docs) {
+          ops.push((b) => b.delete(enrDoc.ref));
+        }
+        for (const s of liveState.students.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'students', s.id)));
+        }
+        for (const syl of liveState.syllabus.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'syllabus', syl.id)));
+        }
+        for (const a of liveState.attendance.filter((x) => x.classId === id || deletedStudentIds.has(x.studentId))) {
+          ops.push((b) => b.delete(doc(db, 'attendance', a.id)));
+        }
+        for (const wt of liveState.weeklyTests.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'weeklyTests', wt.id)));
+        }
+        for (const ex of liveState.examinations.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'examinations', ex.id)));
+        }
+        for (const m of liveState.marks.filter((x) => x.classId === id || deletedStudentIds.has(x.studentId))) {
+          ops.push((b) => b.delete(doc(db, 'marks', m.id)));
+        }
+        for (const r of liveState.results.filter((x) => x.classId === id || deletedStudentIds.has(x.studentId))) {
+          ops.push((b) => b.delete(doc(db, 'results', r.id)));
+        }
+        for (const q of liveState.questionBank.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'questionBank', q.id)));
+        }
+        for (const p of liveState.generatedPapers.filter((x) => x.classId === id)) {
+          ops.push((b) => b.delete(doc(db, 'generatedPapers', p.id)));
+        }
+        for (const sht of liveState.answerSheets.filter((x) => x.classId === id || deletedStudentIds.has(x.studentId))) {
+          ops.push((b) => b.delete(doc(db, 'answerSheets', sht.id)));
+        }
+        for (const crs of liveState.courses) {
+          if (crs.classIds.includes(id)) {
+            ops.push((b) =>
+              b.update(doc(db, 'courses', crs.id), {
+                classIds: crs.classIds.filter((cid) => cid !== id).slice(0, 20),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+        for (const tch of liveState.teachers) {
+          if (tch.assignedClassIds.includes(id)) {
+            ops.push((b) =>
+              b.update(doc(db, 'teachers', tch.id), {
+                assignedClassIds: tch.assignedClassIds.filter((cid) => cid !== id).slice(0, 20),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+        const updatedUsers: UserProfile[] = [];
+        for (const usr of allUsers) {
+          const hasClass = usr.assignedClassIds.includes(id);
+          const hasLinkedStudent = usr.linkedStudentIds.some((sid) => deletedStudentIds.has(sid));
+          if (hasClass || hasLinkedStudent) {
+            const nextClassIds = usr.assignedClassIds.filter((cid) => cid !== id).slice(0, 30);
+            const nextLinkedIds = usr.linkedStudentIds.filter((sid) => !deletedStudentIds.has(sid)).slice(0, 20);
+            ops.push((b) =>
+              b.update(doc(db, 'users', usr.uid), {
+                assignedClassIds: nextClassIds,
+                linkedStudentIds: nextLinkedIds,
+                updatedAt: serverTimestamp(),
+              })
+            );
+            updatedUsers.push({
+              ...usr,
+              assignedClassIds: nextClassIds,
+              linkedStudentIds: nextLinkedIds,
+            });
+          } else {
+            updatedUsers.push(usr);
+          }
+        }
+        await commitBatchQueue(ops);
+        setAllUsers(updatedUsers);
+        setLiveState((prev) => removeClassFromDataset(prev, id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `classes/${id}`);
+      }
+    }
+    await appendAudit('CLASS_DELETED', 'classes', id, `Deleted class ${id}`);
+  };
+
+  const createCourse = async (input: Omit<Course, 'id'>) => {
+    const id = makeId('crs');
+    const item: Course = stripUndefinedDeep({
+      ...input,
+      id,
+      totalChapters: clampInt(input.totalChapters, 1, 200, 12),
+    });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, courses: [...prev.courses, item] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'courses', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, courses: [...prev.courses, item] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `courses/${id}`);
+      }
+    }
+    await appendAudit('COURSE_CREATED', 'courses', id, `Created course ${item.nameEn}`);
+  };
+
+  const updateCourse = async (id: string, patch: Partial<Course>) => {
+    const cleanPatch = sanitizeUpdatePatch(patch, ['id', 'createdAt', 'updatedAt']);
+    if (Object.keys(cleanPatch).length === 0) return;
+
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        courses: prev.courses.map((c) => (c.id === id ? { ...c, ...cleanPatch } : c)),
+      }));
+    } else {
+      const existing = liveState.courses.find((c) => c.id === id);
+      if (!existing) return;
+      if (cleanPatch.totalChapters !== undefined) {
+        cleanPatch.totalChapters = clampInt(Number(cleanPatch.totalChapters), 1, 200, existing.totalChapters);
+      }
+      const merged = { ...existing, ...cleanPatch } as Course;
+      try {
+        await updateDoc(doc(db, 'courses', id), { ...cleanPatch, updatedAt: serverTimestamp() });
+        setLiveState((prev) => ({
+          ...prev,
+          courses: prev.courses.map((c) => (c.id === id ? merged : c)),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `courses/${id}`);
+      }
+    }
+  };
+
+  const deleteCourse = async (id: string) => {
+    if (activeRole !== 'admin') {
+      throw new Error('Only Admin can delete courses.');
+    }
+    if (isSandbox) {
+      setSeedState((prev) => removeCourseFromDataset(prev, id));
+    } else {
+      try {
+        const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+        ops.push((b) => b.delete(doc(db, 'courses', id)));
+        for (const syl of liveState.syllabus.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'syllabus', syl.id)));
+        }
+        for (const wt of liveState.weeklyTests.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'weeklyTests', wt.id)));
+        }
+        for (const ex of liveState.examinations.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'examinations', ex.id)));
+        }
+        for (const m of liveState.marks.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'marks', m.id)));
+        }
+        for (const q of liveState.questionBank.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'questionBank', q.id)));
+        }
+        for (const p of liveState.generatedPapers.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'generatedPapers', p.id)));
+        }
+        for (const sht of liveState.answerSheets.filter((x) => x.courseId === id)) {
+          ops.push((b) => b.delete(doc(db, 'answerSheets', sht.id)));
+        }
+        for (const cls of liveState.classes) {
+          if (cls.courseIds.includes(id)) {
+            ops.push((b) =>
+              b.update(doc(db, 'classes', cls.id), {
+                courseIds: cls.courseIds.filter((cid) => cid !== id).slice(0, 30),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+        for (const tch of liveState.teachers) {
+          if (tch.assignedCourseIds.includes(id)) {
+            ops.push((b) =>
+              b.update(doc(db, 'teachers', tch.id), {
+                assignedCourseIds: tch.assignedCourseIds.filter((cid) => cid !== id).slice(0, 30),
+                updatedAt: serverTimestamp(),
+              })
+            );
+          }
+        }
+        const updatedUsers: UserProfile[] = [];
+        for (const usr of allUsers) {
+          if (usr.assignedCourseIds.includes(id)) {
+            const nextCourseIds = usr.assignedCourseIds.filter((cid) => cid !== id).slice(0, 40);
+            ops.push((b) =>
+              b.update(doc(db, 'users', usr.uid), {
+                assignedCourseIds: nextCourseIds,
+                updatedAt: serverTimestamp(),
+              })
+            );
+            updatedUsers.push({
+              ...usr,
+              assignedCourseIds: nextCourseIds,
+            });
+          } else {
+            updatedUsers.push(usr);
+          }
+        }
+        await commitBatchQueue(ops);
+        setAllUsers(updatedUsers);
+        setLiveState((prev) => removeCourseFromDataset(prev, id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `courses/${id}`);
+      }
+    }
+    await appendAudit('COURSE_DELETED', 'courses', id, `Deleted course ${id}`);
+  };
+
+  const addSyllabusTopic = async (input: Omit<SyllabusItem, 'id'>) => {
+    const id = makeId('syl');
+    const item: SyllabusItem = { ...input, id, teacherUid: currentActorUid };
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, syllabus: [...prev.syllabus, item] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'syllabus', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, syllabus: [...prev.syllabus, item] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `syllabus/${id}`);
+      }
+    }
+  };
+
+  const updateSyllabusProgress = async (id: string, completedChapters: number, completed: boolean) => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        syllabus: prev.syllabus.map((s) =>
+          s.id === id ? { ...s, completedChapters: Math.min(completedChapters, s.totalChapters), completed } : s
+        ),
+      }));
+    } else {
+      const existing = liveState.syllabus.find((s) => s.id === id);
+      if (!existing) return;
+      const clamped = Math.min(Math.max(0, completedChapters), existing.totalChapters);
+      try {
+        await updateDoc(doc(db, 'syllabus', id), {
+          completedChapters: clamped,
+          completed,
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          syllabus: prev.syllabus.map((s) => (s.id === id ? { ...s, completedChapters: clamped, completed } : s)),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `syllabus/${id}`);
+      }
+    }
+  };
+
+  const saveDailyAttendance: DataContextValue['saveDailyAttendance'] = async ({ classId, date, entries }) => {
+    const upserted: AttendanceRecord[] = entries.map((e) => ({
+      // Deterministic ID prevents duplicate attendance records for the same student and date
+      id: `${activeYearId}_${classId}_${date}_${e.studentId}`,
+      studentId: e.studentId,
+      classId,
+      academicYearId: activeYearId,
+      date,
+      status: e.status,
+      markedByUid: currentActorUid,
+      remarks: e.remarks || '',
+    }));
+
+    const existingMap = new Map(currentDataset.attendance.map((a) => [a.id, a]));
+    for (const rec of upserted) existingMap.set(rec.id, rec);
+    const mergedAttendance = Array.from(existingMap.values());
+
+    // Check consecutive absence threshold (disabled when 0) and create Admin alert if triggered
+    const threshold = currentDataset.settings.consecutiveAbsenceThreshold;
+    const newAlerts: NotificationItem[] = [];
+    if (threshold > 0) {
+      for (const rec of upserted) {
+        if (rec.status === 'absent') {
+          const check = detectConsecutiveAbsences(mergedAttendance, rec.studentId, threshold);
+          if (check.triggered) {
+            const st = currentDataset.students.find((s) => s.id === rec.studentId);
+            if (st) {
+              newAlerts.push({
+                id: makeId('ntf'),
+                titleEn: `${threshold}-Day Consecutive Absence Alert: ${st.name}`,
+                titleUr: `${threshold} دن مسلسل غیر حاضری کی تنبیہ: ${st.name}`,
+                messageEn: `${st.name} (${st.studentCode}) has ${check.streak} consecutive absences ending ${date}.`,
+                messageUr: `${st.name} (${st.studentCode}) مسلسل ${check.streak} دن (${date} تک) غیر حاضر رہیں۔`,
+                type: 'attendance_alert',
+                targetRole: 'admin',
+                studentId: st.id,
+                read: false,
+                createdByUid: currentActorUid,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        attendance: mergedAttendance,
+        notifications: [...newAlerts, ...prev.notifications],
+      }));
+    } else {
+      try {
+        const batch = writeBatch(db);
+        for (const rec of upserted) {
+          const refDoc = doc(db, 'attendance', rec.id);
+          const alreadyExists = currentDataset.attendance.some((a) => a.id === rec.id);
+          if (alreadyExists) {
+            batch.update(refDoc, {
+              status: rec.status,
+              remarks: rec.remarks || '',
+              markedByUid: rec.markedByUid,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(refDoc, {
+              ...rec,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        for (const alert of newAlerts) {
+          batch.set(doc(db, 'notifications', alert.id), {
+            ...alert,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        setLiveState((prev) => ({
+          ...prev,
+          attendance: mergedAttendance,
+          notifications: [...newAlerts, ...prev.notifications],
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'attendance');
+      }
+    }
+    await appendAudit('ATTENDANCE_SAVED', 'attendance', `${classId}_${date}`, `Marked attendance for ${entries.length} students on ${date}`);
+  };
+
+  const createWeeklyTest = async (input: Omit<WeeklyTest, 'id' | 'teacherUid'>) => {
+    const id = makeId('wt');
+    const item: WeeklyTest = { ...input, id, teacherUid: currentActorUid };
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, weeklyTests: [item, ...prev.weeklyTests] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'weeklyTests', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, weeklyTests: [item, ...prev.weeklyTests] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `weeklyTests/${id}`);
+      }
+    }
+  };
+
+  const createExamination = async (input: Omit<Examination, 'id'>) => {
+    const id = makeId('exm');
+    const item: Examination = stripUndefinedDeep({
+      ...input,
+      id,
+      examOrder: clampInt(input.examOrder, 1, 12, 1),
+    });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, examinations: [item, ...prev.examinations] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'examinations', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, examinations: [item, ...prev.examinations] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `examinations/${id}`);
+      }
+    }
+    await appendAudit('EXAM_CREATED', 'examinations', id, `Scheduled exam ${item.nameEn}`);
+  };
+
+  const saveMarksBatch: DataContextValue['saveMarksBatch'] = async ({
+    assessmentType,
+    assessmentId,
+    classId,
+    courseId,
+    totalMarks,
+    passingMarks,
+    entries,
+    submitToAdmin,
+  }) => {
+    const status = submitToAdmin ? 'submitted' : 'draft';
+    const nextMarks: MarkEntry[] = entries.map((e) => {
+      const clamped = Math.max(0, Math.min(totalMarks, e.obtainedMarks));
+      const pct = totalMarks > 0 ? Math.round((clamped / totalMarks) * 1000) / 10 : 0;
+      return {
+        id: `mrk_${assessmentType}_${assessmentId}_${e.studentId}`,
+        assessmentType,
+        assessmentId,
+        studentId: e.studentId,
+        classId,
+        courseId,
+        academicYearId: activeYearId,
+        obtainedMarks: clamped,
+        totalMarks,
+        passingMarks,
+        percentage: pct,
+        passed: clamped >= passingMarks,
+        enteredByUid: currentActorUid,
+        status,
+        teacherRemarks: e.teacherRemarks || '',
+      };
+    });
+
+    const markMap = new Map(currentDataset.marks.map((m) => [m.id, m]));
+    for (const m of nextMarks) markMap.set(m.id, m);
+    const mergedMarks = Array.from(markMap.values());
+
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        marks: mergedMarks,
+        examinations:
+          assessmentType === 'exam'
+            ? prev.examinations.map((ex) =>
+                ex.id === assessmentId ? { ...ex, status: submitToAdmin ? 'submitted' : 'marks_entered' } : ex
+              )
+            : prev.examinations,
+      }));
+    } else {
+      try {
+        const batch = writeBatch(db);
+        for (const m of nextMarks) {
+          const exists = currentDataset.marks.some((prev) => prev.id === m.id);
+          const refDoc = doc(db, 'marks', m.id);
+          if (exists) {
+            batch.update(refDoc, {
+              obtainedMarks: m.obtainedMarks,
+              percentage: m.percentage,
+              passed: m.passed,
+              status: m.status,
+              teacherRemarks: m.teacherRemarks || '',
+              enteredByUid: m.enteredByUid,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(refDoc, { ...m, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+          }
+        }
+        if (assessmentType === 'exam') {
+          batch.update(doc(db, 'examinations', assessmentId), {
+            status: submitToAdmin ? 'submitted' : 'marks_entered',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        setLiveState((prev) => ({
+          ...prev,
+          marks: mergedMarks,
+          examinations:
+            assessmentType === 'exam'
+              ? prev.examinations.map((ex) =>
+                  ex.id === assessmentId ? { ...ex, status: submitToAdmin ? 'submitted' : 'marks_entered' } : ex
+                )
+              : prev.examinations,
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'marks');
+      }
+    }
+    await appendAudit('MARKS_SAVED', 'marks', assessmentId, `Saved ${nextMarks.length} marks (${status})`);
+  };
+
+  const compileClassResults = async (classId: string) => {
+    const classStudents = currentDataset.students.filter(
+      (s) => s.classId === classId && s.academicYearId === activeYearId && s.status === 'active'
+    );
+    const exams = currentDataset.examinations.filter((e) => e.academicYearId === activeYearId);
+
+    const draftResults: CompiledResult[] = classStudents.map((st) => {
+      const stMarks = currentDataset.marks.filter(
+        (m) => m.studentId === st.id && m.academicYearId === activeYearId
+      );
+      const weeklyMarks = stMarks.filter((m) => m.assessmentType === 'weekly');
+      const examMarks = stMarks.filter((m) => m.assessmentType === 'exam');
+
+      const midtermIds = new Set(exams.filter((e) => e.examType === 'midterm' || e.examType === 'quarterly').map((e) => e.id));
+      const finalIds = new Set(exams.filter((e) => e.examType === 'final' || e.examType === 'annual_6th').map((e) => e.id));
+
+      const midtermMarks = examMarks.filter((m) => midtermIds.has(m.assessmentId));
+      const finalMarks = examMarks.filter((m) => finalIds.has(m.assessmentId));
+
+      const sumObs = (arr: MarkEntry[]) => arr.reduce((acc, m) => acc + m.obtainedMarks, 0);
+      const sumTot = (arr: MarkEntry[]) => arr.reduce((acc, m) => acc + m.totalMarks, 0);
+
+      const attStats = calculateMonthlyAttendancePercentage(
+        currentDataset.attendance.filter((a) => a.studentId === st.id && a.academicYearId === activeYearId)
+      );
+
+      const calc = calculateWeightedResult({
+        weeklyObtained: sumObs(weeklyMarks),
+        weeklyTotal: sumTot(weeklyMarks),
+        midtermObtained: sumObs(midtermMarks),
+        midtermTotal: sumTot(midtermMarks),
+        finalObtained: sumObs(finalMarks),
+        finalTotal: sumTot(finalMarks),
+        attendancePercentage: attStats.percentage,
+        settings: currentDataset.settings,
+      });
+
+      const existingRes = currentDataset.results.find(
+        (r) => r.studentId === st.id && r.academicYearId === activeYearId
+      );
+
+      return {
+        id: existingRes?.id || `res_${st.id}_${activeYearId}`,
+        studentId: st.id,
+        classId,
+        academicYearId: activeYearId,
+        weeklyPercentage: calc.weeklyPercentage,
+        midtermPercentage: calc.midtermPercentage,
+        finalPercentage: calc.finalPercentage,
+        weightedPercentage: calc.weightedPercentage,
+        totalObtained: calc.totalObtained,
+        totalMax: calc.totalMax,
+        grade: calc.grade,
+        passed: calc.passed,
+        classPosition: 1,
+        needsImprovement: calc.needsImprovement,
+        attendancePercentage: attStats.percentage,
+        teacherRemarks: existingRes?.teacherRemarks || (calc.needsImprovement ? 'Extra tutoring recommended.' : 'Good academic progress.'),
+        approvalStatus: existingRes?.approvalStatus === 'approved' ? 'approved' : 'pending',
+      };
+    });
+
+    const ranked = assignClassPositions(draftResults);
+    const resMap = new Map(currentDataset.results.map((r) => [r.id, r]));
+    for (const r of ranked) resMap.set(r.id, r);
+    const mergedResults = Array.from(resMap.values());
+
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, results: mergedResults }));
+    } else {
+      try {
+        const batch = writeBatch(db);
+        for (const r of ranked) {
+          const prevRes = currentDataset.results.find((prev) => prev.id === r.id);
+          const refDoc = doc(db, 'results', r.id);
+          if (prevRes) {
+            if (activeRole === 'teacher' && prevRes.approvalStatus === 'approved') {
+              continue;
+            }
+            batch.update(refDoc, {
+              weeklyPercentage: r.weeklyPercentage,
+              midtermPercentage: r.midtermPercentage,
+              finalPercentage: r.finalPercentage,
+              weightedPercentage: r.weightedPercentage,
+              totalObtained: r.totalObtained,
+              totalMax: r.totalMax,
+              grade: r.grade,
+              passed: r.passed,
+              classPosition: clampInt(r.classPosition, 1, 9999, 1),
+              needsImprovement: r.needsImprovement,
+              attendancePercentage: r.attendancePercentage,
+              teacherRemarks: r.teacherRemarks || '',
+              approvalStatus: r.approvalStatus,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(refDoc, {
+              ...stripUndefinedDeep(r),
+              classPosition: clampInt(r.classPosition, 1, 9999, 1),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+        setLiveState((prev) => ({ ...prev, results: mergedResults }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'results');
+      }
+    }
+    await appendAudit('RESULTS_COMPILED', 'results', classId, `Compiled ${ranked.length} student results for class ${classId}`);
+  };
+
+  const reviewResultApproval = async (resultId: string, approvalStatus: 'approved' | 'rejected') => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        results: prev.results.map((r) =>
+          r.id === resultId ? { ...r, approvalStatus, approvedByUid: currentActorUid } : r
+        ),
+      }));
+    } else {
+      try {
+        await updateDoc(doc(db, 'results', resultId), {
+          approvalStatus,
+          approvedByUid: currentActorUid,
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          results: prev.results.map((r) =>
+            r.id === resultId ? { ...r, approvalStatus, approvedByUid: currentActorUid } : r
+          ),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `results/${resultId}`);
+      }
+    }
+    await appendAudit('RESULT_APPROVAL', 'results', resultId, `Result ${resultId} marked ${approvalStatus}`);
+  };
+
+  const addQuestionBankItem = async (input: Omit<QuestionBankItem, 'id' | 'teacherUid'>) => {
+    const id = makeId('qb');
+    const item: QuestionBankItem = stripUndefinedDeep({ ...input, id, teacherUid: currentActorUid });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, questionBank: [item, ...prev.questionBank] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'questionBank', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, questionBank: [item, ...prev.questionBank] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `questionBank/${id}`);
+      }
+    }
+  };
+
+  const saveGeneratedPaper = async (paperInput: Omit<GeneratedPaper, 'id' | 'teacherUid'>) => {
+    const id = makeId('pap');
+    const paper: GeneratedPaper = stripUndefinedDeep({
+      ...paperInput,
+      id,
+      durationMinutes: clampInt(paperInput.durationMinutes, 5, 360, 60),
+      teacherUid: currentActorUid,
+    });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, generatedPapers: [paper, ...prev.generatedPapers] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'generatedPapers', id), {
+          ...paper,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, generatedPapers: [paper, ...prev.generatedPapers] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `generatedPapers/${id}`);
+      }
+    }
+    await appendAudit('PAPER_SAVED', 'generatedPapers', id, `Saved exam paper ${paper.titleEn}`);
+    return paper;
+  };
+
+  const togglePaperApproval = async (paperId: string, approved: boolean) => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        generatedPapers: prev.generatedPapers.map((p) =>
+          p.id === paperId ? { ...p, approvedByTeacher: approved } : p
+        ),
+      }));
+    } else {
+      try {
+        await updateDoc(doc(db, 'generatedPapers', paperId), {
+          approvedByTeacher: approved,
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          generatedPapers: prev.generatedPapers.map((p) =>
+            p.id === paperId ? { ...p, approvedByTeacher: approved } : p
+          ),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `generatedPapers/${paperId}`);
+      }
+    }
+  };
+
+  const saveAnswerSheet = async (sheetInput: Omit<AnswerSheet, 'id' | 'teacherUid'>) => {
+    const id = makeId('sht');
+    const sheet: AnswerSheet = { ...sheetInput, id, teacherUid: currentActorUid };
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, answerSheets: [sheet, ...prev.answerSheets] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'answerSheets', id), {
+          ...sheet,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, answerSheets: [sheet, ...prev.answerSheets] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `answerSheets/${id}`);
+      }
+    }
+    await appendAudit('ANSWERSHEET_CHECKED', 'answerSheets', id, `Recorded answer sheet for student ${sheet.studentId}`);
+  };
+
+  const finalizeAnswerSheetMarks = async (sheetId: string, finalMarks: number, feedback: string) => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        answerSheets: prev.answerSheets.map((s) =>
+          s.id === sheetId
+            ? { ...s, teacherFinalMarks: finalMarks, teacherFeedback: feedback, status: 'teacher_finalized' }
+            : s
+        ),
+      }));
+    } else {
+      try {
+        await updateDoc(doc(db, 'answerSheets', sheetId), {
+          teacherFinalMarks: finalMarks,
+          teacherFeedback: feedback,
+          status: 'teacher_finalized',
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({
+          ...prev,
+          answerSheets: prev.answerSheets.map((s) =>
+            s.id === sheetId
+              ? { ...s, teacherFinalMarks: finalMarks, teacherFeedback: feedback, status: 'teacher_finalized' }
+              : s
+          ),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `answerSheets/${sheetId}`);
+      }
+    }
+    await appendAudit('TEACHER_FINALIZED_SHEET', 'answerSheets', sheetId, `Teacher finalized marks: ${finalMarks}`);
+  };
+
+  const createTeacherRecord = async (input: Omit<Teacher, 'id'>) => {
+    const id = makeId('tch');
+    const teacher: Teacher = stripUndefinedDeep({
+      ...input,
+      id,
+      name: input.name.trim().slice(0, 120),
+      email: input.email ? input.email.trim().slice(0, 160) : undefined,
+      phone: input.phone ? input.phone.trim().slice(0, 40) : undefined,
+      qualification: input.qualification ? input.qualification.trim().slice(0, 160) : undefined,
+      assignedClassIds: input.assignedClassIds.slice(0, 20),
+      assignedCourseIds: input.assignedCourseIds.slice(0, 30),
+    });
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, teachers: [teacher, ...prev.teachers] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'teachers', id), {
+          ...teacher,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, teachers: [teacher, ...prev.teachers] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `teachers/${id}`);
+      }
+    }
+    await appendAudit('TEACHER_CREATED', 'teachers', id, `Added teacher ${teacher.name}`);
+  };
+
+  const deleteTeacherRecord = async (id: string) => {
+    if (isSandbox) {
+      setSeedState((prev) => removeTeacherFromDataset(prev, id));
+    } else {
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'teachers', id));
+        for (const cls of liveState.classes) {
+          if (cls.teacherIds.includes(id)) {
+            batch.update(doc(db, 'classes', cls.id), {
+              teacherIds: cls.teacherIds.filter((tid) => tid !== id),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        for (const crs of liveState.courses) {
+          if (crs.teacherIds.includes(id)) {
+            batch.update(doc(db, 'courses', crs.id), {
+              teacherIds: crs.teacherIds.filter((tid) => tid !== id),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+        setLiveState((prev) => removeTeacherFromDataset(prev, id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `teachers/${id}`);
+      }
+    }
+    await appendAudit('TEACHER_DELETED', 'teachers', id, `Deleted teacher ${id}`);
+  };
+
+  const deleteUserProfile = async (uid: string) => {
+    if (isSandbox || !firebaseUser || uid === firebaseUser.uid) return;
+    try {
+      const target = allUsers.find((u) => u.uid === uid);
+      await deleteDoc(doc(db, 'users', uid));
+      if (target?.role === 'admin') {
+        try {
+          await deleteDoc(doc(db, 'admins', uid));
+        } catch {
+          // Ignore if admin marker doc does not exist
+        }
+      }
+      setAllUsers((prev) => prev.filter((u) => u.uid !== uid));
+      await appendAudit('USER_DELETED', 'users', uid, `Deleted user profile ${uid}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+    }
+  };
+
+  const assignUserRole: DataContextValue['assignUserRole'] = async (
+    uid,
+    role,
+    assignedClassIds,
+    assignedCourseIds,
+    linkedStudentIds
+  ) => {
+    if (isSandbox) return;
+    const boundedClasses = assignedClassIds.slice(0, 30);
+    const boundedCourses = assignedCourseIds.slice(0, 40);
+    const boundedStudents = linkedStudentIds.slice(0, 20);
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        role,
+        assignedClassIds: boundedClasses,
+        assignedCourseIds: boundedCourses,
+        linkedStudentIds: boundedStudents,
+        updatedAt: serverTimestamp(),
+      });
+      if (role === 'admin') {
+        const target = allUsers.find((u) => u.uid === uid);
+        await setDoc(doc(db, 'admins', uid), {
+          uid,
+          email: target?.email || firebaseUser?.email || BOOTSTRAPPED_ADMIN_EMAIL,
+          grantedAt: serverTimestamp(),
+        });
+      }
+      setAllUsers((prev) =>
+        prev.map((u) =>
+          u.uid === uid
+            ? {
+                ...u,
+                role,
+                assignedClassIds: boundedClasses,
+                assignedCourseIds: boundedCourses,
+                linkedStudentIds: boundedStudents,
+              }
+            : u
+        )
+      );
+      await appendAudit('USER_ROLE_ASSIGNED', 'users', uid, `Assigned role=${role}`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  const createAcademicYear = async (input: Omit<AcademicYear, 'id'>) => {
+    const id = buildAcademicYearId(input.label);
+    const item: AcademicYear = {
+      ...input,
+      id,
+      label: input.label.trim().slice(0, 40),
+      examsPerYear: clampInt(input.examsPerYear, 1, 12, 6),
+    };
+    if (isSandbox) {
+      if (seedState.academicYears.some((y) => y.id === id)) {
+        throw new Error(`Academic year ${item.label} already exists.`);
+      }
+      setSeedState((prev) => ({ ...prev, academicYears: [item, ...prev.academicYears] }));
+    } else {
+      const yearRef = doc(db, 'academicYears', id);
+      let existsOnServer = liveState.academicYears.some((y) => y.id === id);
+      if (!existsOnServer) {
+        try {
+          const existingSnap = await getDoc(yearRef);
+          existsOnServer = existingSnap.exists();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `academicYears/${id}`);
+        }
+      }
+      if (existsOnServer) {
+        throw new Error(`Academic year ${item.label} already exists.`);
+      }
+      try {
+        await setDoc(yearRef, {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, academicYears: [item, ...prev.academicYears] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `academicYears/${id}`);
+      }
+    }
+    await appendAudit('ACADEMIC_YEAR_CREATED', 'academicYears', id, `Created academic year ${item.label}`);
+  };
+
+  const setAcademicYearStatus = async (yearId: string, status: AcademicYear['status']) => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        academicYears: prev.academicYears.map((y) => {
+          if (y.id === yearId) return { ...y, status };
+          if (status === 'active' && y.status === 'active') return { ...y, status: 'archived' };
+          return y;
+        }),
+      }));
+      if (status === 'active') setActiveYearId(yearId);
+    } else {
+      try {
+        const batch = writeBatch(db);
+        for (const y of liveState.academicYears) {
+          if (y.id === yearId) {
+            batch.update(doc(db, 'academicYears', y.id), { status, updatedAt: serverTimestamp() });
+          } else if (status === 'active' && y.status === 'active') {
+            batch.update(doc(db, 'academicYears', y.id), { status: 'archived', updatedAt: serverTimestamp() });
+          }
+        }
+        await batch.commit();
+        setLiveState((prev) => ({
+          ...prev,
+          academicYears: prev.academicYears.map((y) => {
+            if (y.id === yearId) return { ...y, status };
+            if (status === 'active' && y.status === 'active') return { ...y, status: 'archived' };
+            return y;
+          }),
+        }));
+        if (status === 'active') setActiveYearId(yearId);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `academicYears/${yearId}`);
+      }
+    }
+  };
+
+  const updateSystemSettings = async (patch: Partial<SystemSettings>) => {
+    const updated: SystemSettings = {
+      ...currentDataset.settings,
+      ...patch,
+      id: 'global',
+      weeklyWeight: clampNumber(
+        patch.weeklyWeight ?? currentDataset.settings.weeklyWeight,
+        0,
+        100,
+        0
+      ),
+      midtermWeight: clampNumber(
+        patch.midtermWeight ?? currentDataset.settings.midtermWeight,
+        0,
+        100,
+        0
+      ),
+      finalWeight: clampNumber(
+        patch.finalWeight ?? currentDataset.settings.finalWeight,
+        0,
+        100,
+        0
+      ),
+      mcqNegativePenalty: clampNumber(
+        patch.mcqNegativePenalty ?? currentDataset.settings.mcqNegativePenalty,
+        0,
+        5,
+        0
+      ),
+      consecutiveAbsenceThreshold: clampInt(
+        patch.consecutiveAbsenceThreshold ?? currentDataset.settings.consecutiveAbsenceThreshold,
+        0,
+        30,
+        0
+      ),
+      examsPerYear: clampInt(
+        patch.examsPerYear ?? currentDataset.settings.examsPerYear,
+        0,
+        12,
+        0
+      ),
+      updatedByUid: currentActorUid,
+    };
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, settings: updated }));
+    } else {
+      const settingsRef = doc(db, 'systemSettings', 'global');
+      try {
+        const existingSnap = await getDoc(settingsRef);
+        if (existingSnap.exists()) {
+          await updateDoc(settingsRef, {
+            weeklyWeight: updated.weeklyWeight,
+            midtermWeight: updated.midtermWeight,
+            finalWeight: updated.finalWeight,
+            mcqNegativeMarking: updated.mcqNegativeMarking,
+            mcqNegativePenalty: updated.mcqNegativePenalty,
+            consecutiveAbsenceThreshold: updated.consecutiveAbsenceThreshold,
+            examsPerYear: updated.examsPerYear,
+            autoBackupEnabled: updated.autoBackupEnabled,
+            updatedByUid: currentActorUid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(settingsRef, {
+            ...updated,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setLiveState((prev) => ({ ...prev, settings: updated }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'systemSettings/global');
+      }
+    }
+    await appendAudit('SETTINGS_UPDATED', 'systemSettings', 'global', 'Updated grading weights / thresholds');
+  };
+
+  const triggerBackup = async (): Promise<BackupSnapshot> => {
+    const id = makeId('bkp');
+    const totalRecords =
+      currentDataset.students.length +
+      currentDataset.teachers.length +
+      currentDataset.classes.length +
+      currentDataset.courses.length +
+      currentDataset.attendance.length +
+      currentDataset.marks.length +
+      currentDataset.results.length +
+      currentDataset.questionBank.length;
+
+    const snap: BackupSnapshot = {
+      id,
+      academicYearId: activeYearId,
+      triggeredByUid: currentActorUid,
+      totalRecords,
+      snapshotSummary: `Students: ${currentDataset.students.length}, Attendance: ${currentDataset.attendance.length}, Marks: ${currentDataset.marks.length}, Results: ${currentDataset.results.length}, Question Bank: ${currentDataset.questionBank.length}`,
+      status: 'verified',
+    };
+
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, backups: [snap, ...prev.backups] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'backups', id), {
+          ...snap,
+          createdAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, backups: [snap, ...prev.backups] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `backups/${id}`);
+      }
+    }
+    await appendAudit('BACKUP_CREATED', 'backups', id, `Created verified snapshot (${totalRecords} records)`);
+    return snap;
+  };
+
+  const createNotification = async (input: Omit<NotificationItem, 'id' | 'read' | 'createdByUid'>) => {
+    const id = makeId('ntf');
+    const item: NotificationItem = {
+      ...input,
+      id,
+      read: false,
+      createdByUid: currentActorUid,
+    };
+    if (isSandbox) {
+      setSeedState((prev) => ({ ...prev, notifications: [item, ...prev.notifications] }));
+    } else {
+      try {
+        await setDoc(doc(db, 'notifications', id), {
+          ...item,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        setLiveState((prev) => ({ ...prev, notifications: [item, ...prev.notifications] }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `notifications/${id}`);
+      }
+    }
+  };
+
+  const markNotificationRead = async (id: string) => {
+    if (isSandbox) {
+      setSeedState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+      }));
+    } else {
+      try {
+        await updateDoc(doc(db, 'notifications', id), { read: true, updatedAt: serverTimestamp() });
+        setLiveState((prev) => ({
+          ...prev,
+          notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
+        }));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+      }
+    }
+  };
+
+  return (
+    <DataContext.Provider
+      value={{
+        ...currentDataset,
+        authReady,
+        firebaseUser,
+        userProfile,
+        isSandbox,
+        sandboxRole,
+        activeRole,
+        activeYearId,
+        loadingData,
+        connectionOnline,
+        toast,
+        clearToast,
+        showToast,
+        setActiveYearId,
+        enterSandbox,
+        exitSandbox,
+        signInGoogle,
+        signOut,
+        refreshLiveData,
+        seedInitialFirestore,
+        admitStudent,
+        updateStudent,
+        deleteStudent,
+        createClass,
+        updateClass,
+        deleteClass,
+        createCourse,
+        updateCourse,
+        deleteCourse,
+        addSyllabusTopic,
+        updateSyllabusProgress,
+        saveDailyAttendance,
+        createWeeklyTest,
+        createExamination,
+        saveMarksBatch,
+        compileClassResults,
+        reviewResultApproval,
+        addQuestionBankItem,
+        saveGeneratedPaper,
+        togglePaperApproval,
+        saveAnswerSheet,
+        finalizeAnswerSheetMarks,
+        createTeacherRecord,
+        deleteTeacherRecord,
+        deleteUserProfile,
+        assignUserRole,
+        createAcademicYear,
+        setAcademicYearStatus,
+        updateSystemSettings,
+        triggerBackup,
+        createNotification,
+        markNotificationRead,
+        allUsers,
+      }}
+    >
+      {children}
+    </DataContext.Provider>
+  );
+}
+
+export function useData(): DataContextValue {
+  const ctx = useContext(DataContext);
+  if (!ctx) throw new Error('useData must be used inside DataProvider');
+  return ctx;
+}

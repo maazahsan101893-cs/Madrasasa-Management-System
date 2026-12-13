@@ -1,0 +1,497 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC role assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "guardian", "pending"] },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "assignedClassIds": { "type": "array" },
+        "assignedCourseIds": { "type": "array" },
+        "linkedStudentIds": { "type": "array" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "ur"] },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted admin roster entry keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "AcademicYear": {
+      "title": "AcademicYear",
+      "description": "Academic year container for isolated annual records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["active", "archived", "upcoming"] },
+        "examsPerYear": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "label", "startDate", "endDate", "status", "examsPerYear", "createdAt", "updatedAt"]
+    },
+    "MadrassaClass": {
+      "title": "MadrassaClass",
+      "description": "Academic class/darja with assigned teachers and courses.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nameUr": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "section": { "type": "string", "maxLength": 40 },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherIds": { "type": "array" },
+        "courseIds": { "type": "array" },
+        "capacity": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nameEn", "nameUr", "academicYearId", "teacherIds", "courseIds", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Subject/Kitab course taught at the Madrassa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nameUr": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "bookEn": { "type": "string", "maxLength": 160 },
+        "bookUr": { "type": "string", "maxLength": 160 },
+        "totalChapters": { "type": "integer" },
+        "classIds": { "type": "array" },
+        "teacherIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "nameEn", "nameUr", "totalChapters", "classIds", "teacherIds", "createdAt", "updatedAt"]
+    },
+    "Teacher": {
+      "title": "Teacher",
+      "description": "Ustadha profile and assigned classes/courses.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "qualification": { "type": "string", "maxLength": 160 },
+        "assignedClassIds": { "type": "array" },
+        "assignedCourseIds": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "assignedClassIds", "assignedCourseIds", "status", "createdAt", "updatedAt"]
+    },
+    "Guardian": {
+      "title": "Guardian",
+      "description": "Wali / Guardian profile linked to one or more students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "relation": { "type": "string", "maxLength": 60 },
+        "linkedStudentIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "name", "linkedStudentIds", "createdAt", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Enrolled student record with guardian linkage and archival status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "rollNumber": { "type": "integer" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "guardianPhone": { "type": "string", "maxLength": 40 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "admissionDate": { "type": "string", "maxLength": 20 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "archived", "graduated"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentCode", "rollNumber", "name", "guardianName", "classId", "academicYearId", "admissionDate", "status", "createdAt", "updatedAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Academic-year enrollment snapshot linking student to class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rollNumber": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "archived", "promoted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "classId", "academicYearId", "rollNumber", "status", "createdAt", "updatedAt"]
+    },
+    "SyllabusItem": {
+      "title": "SyllabusItem",
+      "description": "Chapter/topic syllabus tracking per class and course.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherUid": { "type": "string", "maxLength": 128 },
+        "bookNameEn": { "type": "string", "maxLength": 160 },
+        "bookNameUr": { "type": "string", "maxLength": 160 },
+        "chapterNameEn": { "type": "string", "maxLength": 160 },
+        "chapterNameUr": { "type": "string", "maxLength": 160 },
+        "topicNameEn": { "type": "string", "maxLength": 200 },
+        "topicNameUr": { "type": "string", "maxLength": 200 },
+        "totalChapters": { "type": "integer" },
+        "completedChapters": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "classId", "courseId", "academicYearId", "bookNameEn", "chapterNameEn", "topicNameEn", "totalChapters", "completedChapters", "completed", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily attendance entry uniquely keyed per student and date.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["present", "absent", "leave"] },
+        "markedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "remarks": { "type": "string", "maxLength": 250 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "classId", "academicYearId", "date", "status", "markedByUid", "createdAt", "updatedAt"]
+    },
+    "WeeklyTest": {
+      "title": "WeeklyTest",
+      "description": "Weekly class test definition.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleEn": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "titleUr": { "type": "string", "maxLength": 160 },
+        "testDate": { "type": "string", "maxLength": 20 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicEn": { "type": "string", "maxLength": 200 },
+        "topicUr": { "type": "string", "maxLength": 200 },
+        "totalMarks": { "type": "number" },
+        "passingMarks": { "type": "number" },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "titleEn", "testDate", "classId", "courseId", "academicYearId", "totalMarks", "passingMarks", "teacherUid", "createdAt", "updatedAt"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Formal examination schedule with up to 6 configured cycles per academic year.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameEn": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "nameUr": { "type": "string", "maxLength": 160 },
+        "examType": { "type": "string", "enum": ["monthly", "quarterly", "midterm", "pre_final", "final", "annual_6th"] },
+        "examOrder": { "type": "integer" },
+        "examDate": { "type": "string", "maxLength": 20 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateSheetNotes": { "type": "string", "maxLength": 400 },
+        "totalMarks": { "type": "number" },
+        "passingMarks": { "type": "number" },
+        "status": { "type": "string", "enum": ["scheduled", "marks_entered", "submitted", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nameEn", "examType", "examOrder", "examDate", "classId", "courseId", "academicYearId", "totalMarks", "passingMarks", "status", "createdAt", "updatedAt"]
+    },
+    "MarkEntry": {
+      "title": "MarkEntry",
+      "description": "Student marks for weekly tests or formal examinations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assessmentType": { "type": "string", "enum": ["weekly", "exam"] },
+        "assessmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "obtainedMarks": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "passingMarks": { "type": "number" },
+        "percentage": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "enteredByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "approved", "rejected"] },
+        "teacherRemarks": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "assessmentType", "assessmentId", "studentId", "classId", "courseId", "academicYearId", "obtainedMarks", "totalMarks", "passingMarks", "percentage", "passed", "enteredByUid", "status", "createdAt", "updatedAt"]
+    },
+    "CompiledResult": {
+      "title": "CompiledResult",
+      "description": "Compiled term/annual result gated by Admin approval before guardian visibility.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weeklyPercentage": { "type": "number" },
+        "midtermPercentage": { "type": "number" },
+        "finalPercentage": { "type": "number" },
+        "weightedPercentage": { "type": "number" },
+        "totalObtained": { "type": "number" },
+        "totalMax": { "type": "number" },
+        "grade": { "type": "string", "maxLength": 12 },
+        "passed": { "type": "boolean" },
+        "classPosition": { "type": "integer" },
+        "needsImprovement": { "type": "boolean" },
+        "attendancePercentage": { "type": "number" },
+        "teacherRemarks": { "type": "string", "maxLength": 400 },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "classId", "academicYearId", "weightedPercentage", "totalObtained", "totalMax", "grade", "passed", "classPosition", "needsImprovement", "attendancePercentage", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "ReportCardRecord": {
+      "title": "ReportCardRecord",
+      "description": "Generated PDF report card metadata record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resultId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "language": { "type": "string", "enum": ["en", "ur"] },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved"] },
+        "generatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "resultId", "studentId", "classId", "academicYearId", "language", "approvalStatus", "generatedByUid", "createdAt", "updatedAt"]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Reusable bilingual question stored for AI & teacher paper assembly.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionEn": { "type": "string", "maxLength": 1200 },
+        "questionUr": { "type": "string", "maxLength": 1200 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookName": { "type": "string", "maxLength": 160 },
+        "chapterName": { "type": "string", "maxLength": 160 },
+        "topicName": { "type": "string", "maxLength": 200 },
+        "questionType": { "type": "string", "enum": ["mcq", "fill_blank", "true_false", "short", "detailed"] },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "marks": { "type": "number" },
+        "options": { "type": "array" },
+        "correctAnswer": { "type": "string", "maxLength": 1200 },
+        "explanation": { "type": "string", "maxLength": 1200 },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "classId", "courseId", "questionType", "difficulty", "marks", "correctAnswer", "teacherUid", "createdAt", "updatedAt"]
+    },
+    "GeneratedPaper": {
+      "title": "GeneratedPaper",
+      "description": "Teacher-reviewed examination question paper with separate answer key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleEn": { "type": "string", "maxLength": 200 },
+        "titleUr": { "type": "string", "maxLength": 200 },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bookName": { "type": "string", "maxLength": 160 },
+        "chapterTopic": { "type": "string", "maxLength": 200 },
+        "language": { "type": "string", "enum": ["en", "ur"] },
+        "durationMinutes": { "type": "integer" },
+        "totalMarks": { "type": "number" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard", "mixed"] },
+        "questions": { "type": "array" },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedByTeacher": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "titleEn", "classId", "courseId", "academicYearId", "language", "durationMinutes", "totalMarks", "questions", "teacherUid", "approvedByTeacher", "createdAt", "updatedAt"]
+    },
+    "AnswerSheet": {
+      "title": "AnswerSheet",
+      "description": "Uploaded answer sheet with AI advisory OCR marks and teacher-finalized score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paperId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["mcq", "written"] },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "storageUrl": { "type": "string", "maxLength": 600 },
+        "extractedText": { "type": "string", "maxLength": 8000 },
+        "aiSuggestedMarks": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "aiExplanation": { "type": "string", "maxLength": 2000 },
+        "teacherFinalMarks": { "type": "number" },
+        "teacherFeedback": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["uploaded", "ai_reviewed", "teacher_finalized"] },
+        "teacherUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "classId", "courseId", "academicYearId", "mode", "maxMarks", "status", "teacherUid", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Institutional alert or announcement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleEn": { "type": "string", "maxLength": 160 },
+        "titleUr": { "type": "string", "maxLength": 160 },
+        "messageEn": { "type": "string", "maxLength": 800 },
+        "messageUr": { "type": "string", "maxLength": 800 },
+        "type": { "type": "string", "enum": ["attendance_alert", "result_published", "exam_notice", "general"] },
+        "targetRole": { "type": "string", "enum": ["all", "admin", "teacher", "guardian"] },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "read": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "titleEn", "messageEn", "type", "targetRole", "read", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit trail for mark changes, approvals, and sensitive operations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "maxLength": 120 },
+        "entityType": { "type": "string", "maxLength": 80 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "enum": ["admin", "teacher", "guardian"] },
+        "details": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "entityType", "entityId", "actorUid", "actorRole", "details", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Configurable weightage, MCQ negative marking, absence threshold, and backup rules.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "weeklyWeight": { "type": "number" },
+        "midtermWeight": { "type": "number" },
+        "finalWeight": { "type": "number" },
+        "mcqNegativeMarking": { "type": "boolean" },
+        "mcqNegativePenalty": { "type": "number" },
+        "consecutiveAbsenceThreshold": { "type": "integer" },
+        "examsPerYear": { "type": "integer" },
+        "autoBackupEnabled": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "weeklyWeight", "midtermWeight", "finalWeight", "mcqNegativeMarking", "mcqNegativePenalty", "consecutiveAbsenceThreshold", "examsPerYear", "autoBackupEnabled", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "Tracked backup execution log and downloadable snapshot summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYearId": { "type": "string", "maxLength": 128 },
+        "triggeredByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalRecords": { "type": "integer" },
+        "snapshotSummary": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["completed", "verified"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "academicYearId", "triggeredByUid", "totalRecords", "snapshotSummary", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User accounts and roles" },
+    "/admins/{uid}": { "schema": { "$ref": "#/entities/AdminMarker" }, "description": "Admin role markers" },
+    "/academicYears/{yearId}": { "schema": { "$ref": "#/entities/AcademicYear" }, "description": "Academic year configurations" },
+    "/classes/{classId}": { "schema": { "$ref": "#/entities/MadrassaClass" }, "description": "Madrassa classes" },
+    "/courses/{courseId}": { "schema": { "$ref": "#/entities/Course" }, "description": "Courses and subjects" },
+    "/teachers/{teacherId}": { "schema": { "$ref": "#/entities/Teacher" }, "description": "Teacher profiles" },
+    "/guardians/{guardianId}": { "schema": { "$ref": "#/entities/Guardian" }, "description": "Guardian profiles" },
+    "/students/{studentId}": { "schema": { "$ref": "#/entities/Student" }, "description": "Student admission records" },
+    "/enrollments/{enrollmentId}": { "schema": { "$ref": "#/entities/Enrollment" }, "description": "Year-specific student enrollments" },
+    "/syllabus/{syllabusId}": { "schema": { "$ref": "#/entities/SyllabusItem" }, "description": "Syllabus progress tracking" },
+    "/attendance/{attendanceId}": { "schema": { "$ref": "#/entities/AttendanceRecord" }, "description": "Daily attendance records" },
+    "/weeklyTests/{testId}": { "schema": { "$ref": "#/entities/WeeklyTest" }, "description": "Weekly tests" },
+    "/examinations/{examId}": { "schema": { "$ref": "#/entities/Examination" }, "description": "Formal examinations" },
+    "/marks/{markId}": { "schema": { "$ref": "#/entities/MarkEntry" }, "description": "Student marks" },
+    "/results/{resultId}": { "schema": { "$ref": "#/entities/CompiledResult" }, "description": "Compiled term results" },
+    "/reportCards/{reportId}": { "schema": { "$ref": "#/entities/ReportCardRecord" }, "description": "PDF report card metadata" },
+    "/questionBank/{questionId}": { "schema": { "$ref": "#/entities/QuestionBankItem" }, "description": "Question bank items" },
+    "/generatedPapers/{paperId}": { "schema": { "$ref": "#/entities/GeneratedPaper" }, "description": "Generated exam papers" },
+    "/answerSheets/{sheetId}": { "schema": { "$ref": "#/entities/AnswerSheet" }, "description": "Uploaded answer sheets and AI checks" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "Institutional notifications" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable audit logs" },
+    "/systemSettings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "System-wide configuration" },
+    "/backups/{backupId}": { "schema": { "$ref": "#/entities/BackupSnapshot" }, "description": "Automated and manual backup logs" }
+  }
+}
