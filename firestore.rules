@@ -547,7 +547,10 @@ service cloud.firestore {
       );
       allow list: if isAdmin()
         || (isTeacher() && resource.data.classId in currentUserData().assignedClassIds)
-        || (isGuardian() && resource.data.guardianUid == request.auth.uid);
+        || (isGuardian() && (
+          resource.data.guardianUid == request.auth.uid ||
+          resource.data.id in currentUserData().linkedStudentIds
+        ));
       allow create: if isValidId(studentId) && isAdmin() && isValidStudent(incoming())
         && incoming().id == studentId
         && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))

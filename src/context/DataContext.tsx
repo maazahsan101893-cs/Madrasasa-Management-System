@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -58,8 +59,11 @@ import {
   getNextRollNumber,
 } from '../utils/academicLogic';
 import {
+  applyUserRoleAssignment,
   buildAcademicYearId,
   buildAuditLogPayload,
+  buildUserProfilePayload,
+  canActorModifyUserRole,
   clampInt,
   clampNumber,
   createEmptyDataset,
@@ -75,6 +79,7 @@ const BOOTSTRAPPED_ADMIN_EMAIL = 'maaz.ahsan0017@gmail.com';
 
 interface DataContextValue extends AppDataset {
   authReady: boolean;
+  authError: string | null;
   firebaseUser: User | null;
   userProfile: UserProfile | null;
   isSandbox: boolean;
@@ -92,6 +97,8 @@ interface DataContextValue extends AppDataset {
   signInGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshLiveData: () => Promise<void>;
+  refreshUserProfile: () => Promise<void>;
+  refreshUsers: () => Promise<void>;
   seedInitialFirestore: () => Promise<void>;
 
   // Core CRUD & Workflow Actions
@@ -133,7 +140,14 @@ interface DataContextValue extends AppDataset {
   createTeacherRecord: (input: Omit<Teacher, 'id'>) => Promise<void>;
   deleteTeacherRecord: (id: string) => Promise<void>;
   deleteUserProfile: (uid: string) => Promise<void>;
-  assignUserRole: (uid: string, role: UserRole, assignedClassIds: string[], assignedCourseIds: string[], linkedStudentIds: string[]) => Promise<void>;
+  assignUserRole: (
+    uid: string,
+    role: UserRole,
+    assignedClassIds: string[],
+    assignedCourseIds: string[],
+    linkedStudentIds: string[],
+    status?: 'active' | 'inactive'
+  ) => Promise<void>;
   createAcademicYear: (input: Omit<AcademicYear, 'id'>) => Promise<void>;
   setAcademicYearStatus: (yearId: string, status: AcademicYear['status']) => Promise<void>;
   updateSystemSettings: (patch: Partial<SystemSettings>) => Promise<void>;
@@ -150,12 +164,25 @@ function makeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
+function normalizeUserProfile(raw: UserProfile): UserProfile {
+  return {
+    ...raw,
+    assignedClassIds: Array.isArray(raw.assignedClassIds) ? raw.assignedClassIds : [],
+    assignedCourseIds: Array.isArray(raw.assignedCourseIds) ? raw.assignedCourseIds : [],
+    linkedStudentIds: Array.isArray(raw.linkedStudentIds) ? raw.linkedStudentIds : [],
+    preferredLanguage: raw.preferredLanguage === 'ur' ? 'ur' : 'en',
+    status: raw.status === 'inactive' ? 'inactive' : 'active',
+  };
+}
+
 export function DataProvider({ children }: { children: React.ReactNode }) {
-  const [seedState, setSeedState] = useState<AppDataset>(() => createInitialSeedDataset());
+  const [seedState, setSeedState] = useState<AppDataset>(() => createEmptyDataset('demo_admin'));
+  const [sandboxUsers, setSandboxUsers] = useState<UserProfile[]>([]);
   const [liveState, setLiveState] = useState<AppDataset>(() => createEmptyDataset());
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
 
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [isSandbox, setIsSandbox] = useState<boolean>(() => {
@@ -274,7 +301,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadLiveFirestore = useCallback(async (profile: UserProfile) => {
-    if (profile.role === 'pending') return;
+    if (profile.role === 'pending' || profile.status !== 'active') return;
     setLoadingData(true);
     try {
       const isAdmin = profile.role === 'admin';
@@ -291,21 +318,49 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       };
 
       const academicYears = await fetchSafe<AcademicYear>('academicYears');
-      const courses = isTeacher && profile.assignedCourseIds.length > 0
-        ? await fetchSafe<Course>('courses', query(collection(db, 'courses'), where('id', 'in', profile.assignedCourseIds.slice(0, 10)), limit(50)))
+      const courses = isTeacher
+        ? profile.assignedCourseIds.length > 0
+          ? await fetchSafe<Course>(
+              'courses',
+              query(collection(db, 'courses'), where('id', 'in', profile.assignedCourseIds.slice(0, 10)), limit(50))
+            )
+          : []
         : await fetchSafe<Course>('courses');
 
-      const classes = isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<MadrassaClass>('classes', query(collection(db, 'classes'), where('id', 'in', profile.assignedClassIds.slice(0, 10)), limit(50)))
+      const classes = isTeacher
+        ? profile.assignedClassIds.length > 0
+          ? await fetchSafe<MadrassaClass>(
+              'classes',
+              query(collection(db, 'classes'), where('id', 'in', profile.assignedClassIds.slice(0, 10)), limit(50))
+            )
+          : []
         : await fetchSafe<MadrassaClass>('classes');
 
       let students: Student[] = [];
       if (isAdmin) {
         students = await fetchSafe<Student>('students');
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        students = await fetchSafe<Student>('students', query(collection(db, 'students'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)));
+        students = await fetchSafe<Student>(
+          'students',
+          query(collection(db, 'students'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
+        );
       } else if (isGuardian) {
-        students = await fetchSafe<Student>('students', query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20)));
+        const byGuardianUid = await fetchSafe<Student>(
+          'students',
+          query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20))
+        );
+        const byLinkedIds =
+          profile.linkedStudentIds.length > 0
+            ? await fetchSafe<Student>(
+                'students',
+                query(collection(db, 'students'), where('id', 'in', profile.linkedStudentIds.slice(0, 10)), limit(20))
+              )
+            : [];
+        const merged = new Map<string, Student>();
+        for (const st of [...byGuardianUid, ...byLinkedIds]) {
+          merged.set(st.id, st);
+        }
+        students = Array.from(merged.values());
       }
 
       const teachers = isAdmin
@@ -314,70 +369,125 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         ? await fetchSafe<Teacher>('teachers', query(collection(db, 'teachers'), where('uid', '==', profile.uid), limit(10)))
         : [];
 
-      const syllabus = isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<SyllabusItem>('syllabus', query(collection(db, 'syllabus'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)))
+      const syllabus = isTeacher
+        ? profile.assignedClassIds.length > 0
+          ? await fetchSafe<SyllabusItem>(
+              'syllabus',
+              query(collection(db, 'syllabus'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
+            )
+          : []
         : await fetchSafe<SyllabusItem>('syllabus');
 
       let attendance: AttendanceRecord[] = [];
       if (isAdmin) {
         attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), limit(200)));
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200)));
+        attendance = await fetchSafe<AttendanceRecord>(
+          'attendance',
+          query(collection(db, 'attendance'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
+        );
       } else if (isGuardian && profile.linkedStudentIds.length > 0) {
-        attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), limit(200)));
+        attendance = await fetchSafe<AttendanceRecord>(
+          'attendance',
+          query(collection(db, 'attendance'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), limit(200))
+        );
       }
 
-      const weeklyTests = isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<WeeklyTest>('weeklyTests', query(collection(db, 'weeklyTests'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+      const weeklyTests = isTeacher
+        ? profile.assignedClassIds.length > 0
+          ? await fetchSafe<WeeklyTest>(
+              'weeklyTests',
+              query(collection(db, 'weeklyTests'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
+            )
+          : []
         : await fetchSafe<WeeklyTest>('weeklyTests');
 
-      const examinations = isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<Examination>('examinations', query(collection(db, 'examinations'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+      const examinations = isTeacher
+        ? profile.assignedClassIds.length > 0
+          ? await fetchSafe<Examination>(
+              'examinations',
+              query(collection(db, 'examinations'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
+            )
+          : []
         : await fetchSafe<Examination>('examinations');
 
       let marks: MarkEntry[] = [];
       if (isAdmin) {
         marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), limit(200)));
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200)));
+        marks = await fetchSafe<MarkEntry>(
+          'marks',
+          query(collection(db, 'marks'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
+        );
       } else if (isGuardian && profile.linkedStudentIds.length > 0) {
-        marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), where('status', '==', 'approved'), limit(200)));
+        marks = await fetchSafe<MarkEntry>(
+          'marks',
+          query(
+            collection(db, 'marks'),
+            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
+            where('status', '==', 'approved'),
+            limit(200)
+          )
+        );
       }
 
       let results: CompiledResult[] = [];
       if (isAdmin) {
         results = await fetchSafe<CompiledResult>('results');
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        results = await fetchSafe<CompiledResult>('results', query(collection(db, 'results'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150)));
+        results = await fetchSafe<CompiledResult>(
+          'results',
+          query(collection(db, 'results'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
+        );
       } else if (isGuardian && profile.linkedStudentIds.length > 0) {
-        results = await fetchSafe<CompiledResult>('results', query(collection(db, 'results'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), where('approvalStatus', '==', 'approved'), limit(50)));
+        results = await fetchSafe<CompiledResult>(
+          'results',
+          query(
+            collection(db, 'results'),
+            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
+            where('approvalStatus', '==', 'approved'),
+            limit(50)
+          )
+        );
       }
 
       const questionBank = isAdmin
         ? await fetchSafe<QuestionBankItem>('questionBank')
         : isTeacher && profile.assignedCourseIds.length > 0
-        ? await fetchSafe<QuestionBankItem>('questionBank', query(collection(db, 'questionBank'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(150)))
+        ? await fetchSafe<QuestionBankItem>(
+            'questionBank',
+            query(collection(db, 'questionBank'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(150))
+          )
         : [];
 
       const generatedPapers = isAdmin
         ? await fetchSafe<GeneratedPaper>('generatedPapers')
         : isTeacher && profile.assignedCourseIds.length > 0
-        ? await fetchSafe<GeneratedPaper>('generatedPapers', query(collection(db, 'generatedPapers'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(100)))
+        ? await fetchSafe<GeneratedPaper>(
+            'generatedPapers',
+            query(collection(db, 'generatedPapers'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(100))
+          )
         : [];
 
       const answerSheets = isAdmin
         ? await fetchSafe<AnswerSheet>('answerSheets')
         : isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<AnswerSheet>('answerSheets', query(collection(db, 'answerSheets'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100)))
+        ? await fetchSafe<AnswerSheet>(
+            'answerSheets',
+            query(collection(db, 'answerSheets'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
+          )
         : [];
 
       const notifications = isAdmin
         ? await fetchSafe<NotificationItem>('notifications')
-        : await fetchSafe<NotificationItem>('notifications', query(collection(db, 'notifications'), where('targetRole', 'in', ['all', profile.role]), limit(60)));
+        : await fetchSafe<NotificationItem>(
+            'notifications',
+            query(collection(db, 'notifications'), where('targetRole', 'in', ['all', profile.role]), limit(60))
+          );
 
       const auditLogs = isAdmin ? await fetchSafe<AuditLog>('auditLogs', query(collection(db, 'auditLogs'), limit(100))) : [];
       const backups = isAdmin ? await fetchSafe<BackupSnapshot>('backups', query(collection(db, 'backups'), limit(30))) : [];
-      const usersList = isAdmin ? await fetchSafe<UserProfile>('users') : [];
+      const usersList = isAdmin ? (await fetchSafe<UserProfile>('users')).map(normalizeUserProfile) : [];
 
       let settings: SystemSettings = createEmptyDataset(profile.uid).settings;
       if (isAdmin || isTeacher) {
@@ -424,6 +534,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
+      setAuthError(null);
       if (!user) {
         setUserProfile(null);
         setLiveState(createEmptyDataset());
@@ -445,7 +556,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           user.emailVerified;
 
         if (snap.exists()) {
-          let existingProfile = snap.data() as UserProfile;
+          let existingProfile = normalizeUserProfile(snap.data() as UserProfile);
           if (isBootstrappedAdmin && (existingProfile.role !== 'admin' || existingProfile.status !== 'active')) {
             await updateDoc(userRef, {
               role: 'admin',
@@ -460,7 +571,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             if (!adminMarkerSnap.exists()) {
               await setDoc(adminMarkerRef, {
                 uid: user.uid,
-                email: user.email || BOOTSTRAPPED_ADMIN_EMAIL,
+                email: (user.email || BOOTSTRAPPED_ADMIN_EMAIL).slice(0, 160),
                 grantedAt: serverTimestamp(),
               });
             }
@@ -468,17 +579,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           setUserProfile(existingProfile);
           await loadLiveFirestore(existingProfile);
         } else {
-          const newProfile: UserProfile = {
+          const newProfile = buildUserProfilePayload({
             uid: user.uid,
-            displayName: user.displayName || user.email || 'Jamia Member',
-            email: user.email || '',
-            role: isBootstrappedAdmin ? 'admin' : 'pending',
-            assignedClassIds: [],
-            assignedCourseIds: [],
-            linkedStudentIds: [],
-            preferredLanguage: 'en',
-            status: 'active',
-          };
+            displayName: user.displayName,
+            email: user.email,
+            isBootstrappedAdmin,
+          });
           await setDoc(userRef, {
             ...newProfile,
             createdAt: serverTimestamp(),
@@ -487,7 +593,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           if (isBootstrappedAdmin) {
             await setDoc(doc(db, 'admins', user.uid), {
               uid: user.uid,
-              email: user.email || BOOTSTRAPPED_ADMIN_EMAIL,
+              email: newProfile.email,
               grantedAt: serverTimestamp(),
             });
           }
@@ -495,7 +601,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           await loadLiveFirestore(newProfile);
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+        const message = err instanceof Error ? err.message : 'Unable to load or register your user profile.';
+        console.error('Auth profile initialization failed:', err);
+        setAuthError(message);
       } finally {
         setAuthReady(true);
       }
@@ -503,11 +611,87 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [loadLiveFirestore]);
 
+  // Live listener for pending or inactive signed-in user so approval transitions automatically
+  useEffect(() => {
+    if (
+      isSandbox ||
+      !firebaseUser ||
+      (userProfile && userProfile.role !== 'pending' && userProfile.status === 'active')
+    ) {
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const nextProfile = normalizeUserProfile(snap.data() as UserProfile);
+        setUserProfile(nextProfile);
+        if (nextProfile.role !== 'pending' && nextProfile.status === 'active') {
+          void loadLiveFirestore(nextProfile);
+        }
+      },
+      (err) => {
+        console.error('User profile listener error:', err);
+      }
+    );
+    return unsub;
+  }, [firebaseUser, isSandbox, loadLiveFirestore, userProfile]);
+
+  // Live listener for Admin so newly signed-in Google users appear immediately
+  useEffect(() => {
+    if (
+      isSandbox ||
+      !firebaseUser ||
+      userProfile?.role !== 'admin' ||
+      userProfile?.status !== 'active'
+    ) {
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'users'), limit(150)),
+      (snap) => {
+        setAllUsers(snap.docs.map((d) => normalizeUserProfile(d.data() as UserProfile)));
+      },
+      (err) => {
+        console.error('Users list listener error:', err);
+      }
+    );
+    return unsub;
+  }, [firebaseUser, isSandbox, userProfile?.role, userProfile?.status]);
+
   const refreshLiveData = useCallback(async () => {
     if (userProfile && !isSandbox) {
       await loadLiveFirestore(userProfile);
     }
   }, [isSandbox, loadLiveFirestore, userProfile]);
+
+  const refreshUserProfile = useCallback(async () => {
+    if (!firebaseUser || isSandbox) return;
+    setAuthError(null);
+    try {
+      const snap = await getDoc(doc(db, 'users', firebaseUser.uid));
+      if (snap.exists()) {
+        const nextProfile = normalizeUserProfile(snap.data() as UserProfile);
+        setUserProfile(nextProfile);
+        if (nextProfile.role !== 'pending' && nextProfile.status === 'active') {
+          await loadLiveFirestore(nextProfile);
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to refresh approval status.';
+      setAuthError(message);
+    }
+  }, [firebaseUser, isSandbox, loadLiveFirestore]);
+
+  const refreshUsers = useCallback(async () => {
+    if (isSandbox || !firebaseUser || userProfile?.role !== 'admin') return;
+    try {
+      const snap = await getDocs(query(collection(db, 'users'), limit(150)));
+      setAllUsers(snap.docs.map((d) => normalizeUserProfile(d.data() as UserProfile)));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }
+  }, [firebaseUser, isSandbox, userProfile?.role]);
 
   const enterSandbox = (role: Exclude<UserRole, 'pending'>) => {
     isSandboxRef.current = true;
@@ -528,11 +712,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signInGoogle = async () => {
-    await signInWithGooglePopup();
+    setAuthError(null);
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Google sign-in failed.';
+      setAuthError(message);
+      throw err;
+    }
   };
 
   const signOut = async () => {
     setIsSandbox(false);
+    setAuthError(null);
     setActiveYearId('');
     await signOutFirebase();
   };
@@ -753,7 +945,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const item: MadrassaClass = stripUndefinedDeep({
       ...input,
       id,
-      capacity: input.capacity !== undefined ? clampInt(input.capacity, 1, 500, 35) : undefined,
+      capacity: input.capacity !== undefined && input.capacity > 0 ? clampInt(input.capacity, 1, 500, 1) : undefined,
     });
     if (isSandbox) {
       setSeedState((prev) => ({ ...prev, classes: [...prev.classes, item] }));
@@ -785,7 +977,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const existing = liveState.classes.find((c) => c.id === id);
       if (!existing) return;
       if (cleanPatch.capacity !== undefined) {
-        cleanPatch.capacity = clampInt(Number(cleanPatch.capacity), 1, 500, existing.capacity || 35);
+        const capNum = Number(cleanPatch.capacity);
+        if (Number.isFinite(capNum) && capNum > 0) {
+          cleanPatch.capacity = clampInt(capNum, 1, 500, 1);
+        } else {
+          delete cleanPatch.capacity;
+        }
       }
       const merged = { ...existing, ...cleanPatch } as MadrassaClass;
       try {
@@ -1644,7 +1841,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   };
 
   const deleteUserProfile = async (uid: string) => {
-    if (isSandbox || !firebaseUser || uid === firebaseUser.uid) return;
+    if (uid === currentActorUid) {
+      throw new Error('You cannot delete your own active account.');
+    }
+    if (isSandbox) {
+      setSandboxUsers((prev) => prev.filter((u) => u.uid !== uid));
+      await appendAudit('USER_DELETED', 'users', uid, `Deleted demo user ${uid}`);
+      return;
+    }
+    if (!firebaseUser) return;
     try {
       const target = allUsers.find((u) => u.uid === uid);
       await deleteDoc(doc(db, 'users', uid));
@@ -1667,15 +1872,36 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     role,
     assignedClassIds,
     assignedCourseIds,
-    linkedStudentIds
+    linkedStudentIds,
+    status = 'active'
   ) => {
-    if (isSandbox) return;
+    const guard = canActorModifyUserRole(currentActorUid, uid, role, status);
+    if (!guard.allowed) {
+      throw new Error(guard.reason || 'Role change not permitted.');
+    }
     const boundedClasses = assignedClassIds.slice(0, 30);
     const boundedCourses = assignedCourseIds.slice(0, 40);
     const boundedStudents = linkedStudentIds.slice(0, 20);
+
+    if (isSandbox) {
+      setSandboxUsers((prev) =>
+        applyUserRoleAssignment(prev, {
+          uid,
+          role,
+          status,
+          assignedClassIds: boundedClasses,
+          assignedCourseIds: boundedCourses,
+          linkedStudentIds: boundedStudents,
+        })
+      );
+      await appendAudit('USER_ROLE_ASSIGNED', 'users', uid, `Assigned role=${role}, status=${status}`);
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'users', uid), {
         role,
+        status,
         assignedClassIds: boundedClasses,
         assignedCourseIds: boundedCourses,
         linkedStudentIds: boundedStudents,
@@ -1685,24 +1911,27 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         const target = allUsers.find((u) => u.uid === uid);
         await setDoc(doc(db, 'admins', uid), {
           uid,
-          email: target?.email || firebaseUser?.email || BOOTSTRAPPED_ADMIN_EMAIL,
+          email: (target?.email || firebaseUser?.email || BOOTSTRAPPED_ADMIN_EMAIL).slice(0, 160),
           grantedAt: serverTimestamp(),
         });
+      } else if (uid !== firebaseUser?.uid) {
+        try {
+          await deleteDoc(doc(db, 'admins', uid));
+        } catch {
+          // Ignore if no admin marker document existed
+        }
       }
       setAllUsers((prev) =>
-        prev.map((u) =>
-          u.uid === uid
-            ? {
-                ...u,
-                role,
-                assignedClassIds: boundedClasses,
-                assignedCourseIds: boundedCourses,
-                linkedStudentIds: boundedStudents,
-              }
-            : u
-        )
+        applyUserRoleAssignment(prev, {
+          uid,
+          role,
+          status,
+          assignedClassIds: boundedClasses,
+          assignedCourseIds: boundedCourses,
+          linkedStudentIds: boundedStudents,
+        })
       );
-      await appendAudit('USER_ROLE_ASSIGNED', 'users', uid, `Assigned role=${role}`);
+      await appendAudit('USER_ROLE_ASSIGNED', 'users', uid, `Assigned role=${role}, status=${status}`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
     }
@@ -1949,6 +2178,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       value={{
         ...currentDataset,
         authReady,
+        authError,
         firebaseUser,
         userProfile,
         isSandbox,
@@ -1966,6 +2196,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         signInGoogle,
         signOut,
         refreshLiveData,
+        refreshUserProfile,
+        refreshUsers,
         seedInitialFirestore,
         admitStudent,
         updateStudent,
@@ -1999,7 +2231,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         triggerBackup,
         createNotification,
         markNotificationRead,
-        allUsers,
+        allUsers: isSandbox ? sandboxUsers : allUsers,
       }}
     >
       {children}

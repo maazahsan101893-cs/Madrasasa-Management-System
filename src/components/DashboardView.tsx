@@ -82,7 +82,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (tab: NavSection) =>
     .slice(-10)
     .map(([date, counts]) => {
       const denom = counts.present + counts.absent;
-      const pct = denom > 0 ? Math.round((counts.present / denom) * 100) : 100;
+      const pct = denom > 0 ? Math.round((counts.present / denom) * 100) : 0;
       return { date: date.slice(5), attendancePct: pct, present: counts.present, absent: counts.absent };
     });
 

@@ -86,6 +86,7 @@ export function LayoutShell({
     activeYearId,
     setActiveYearId,
     notifications,
+    allUsers,
     toast,
     clearToast,
   } = useData();
@@ -95,6 +96,7 @@ export function LayoutShell({
     (item) => activeRole !== 'pending' && item.roles.includes(activeRole)
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
+  const pendingUsersCount = activeRole === 'admin' ? allUsers.filter((u) => u.role === 'pending').length : 0;
 
   const roleLabel =
     activeRole === 'admin'
@@ -161,6 +163,11 @@ export function LayoutShell({
                 {item.id === 'notifications' && unreadCount > 0 && (
                   <span className={`font-mono-num text-xs shrink-0 ${active ? 'text-emerald-100' : 'text-[#B45309] font-semibold'}`}>
                     {unreadCount}
+                  </span>
+                )}
+                {item.id === 'users' && pendingUsersCount > 0 && (
+                  <span className={`font-mono-num text-xs shrink-0 ${active ? 'text-emerald-100' : 'text-[#B45309] font-semibold'}`}>
+                    {pendingUsersCount}
                   </span>
                 )}
               </button>

@@ -21,7 +21,7 @@ import {
 
 function AppRouter() {
   const { t } = useI18n();
-  const { authReady, loadingData, firebaseUser, isSandbox, activeRole } = useData();
+  const { authReady, loadingData, firebaseUser, userProfile, isSandbox, activeRole } = useData();
   const [activeTab, setActiveTab] = useState<NavSection>('dashboard');
 
   if ((!authReady || loadingData) && !isSandbox) {
@@ -32,7 +32,9 @@ function AppRouter() {
     );
   }
 
-  const isAuthenticatedWorkspace = isSandbox || (Boolean(firebaseUser) && activeRole !== 'pending');
+  const isAuthenticatedWorkspace =
+    isSandbox ||
+    (Boolean(firebaseUser) && activeRole !== 'pending' && userProfile?.status !== 'inactive');
 
   if (!isAuthenticatedWorkspace) {
     return <AuthScreen />;

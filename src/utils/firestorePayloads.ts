@@ -1,4 +1,5 @@
 import type { AppDataset } from '../data/seedData';
+import type { UserProfile, UserRole } from '../types';
 
 export function createEmptyDataset(actorUid = ''): AppDataset {
   return {
@@ -208,4 +209,73 @@ export function stripUndefinedDeep<T>(value: T): T {
     return out as T;
   }
   return value;
+}
+
+export function buildUserProfilePayload(params: {
+  uid: string;
+  displayName?: string | null;
+  email?: string | null;
+  isBootstrappedAdmin: boolean;
+}): UserProfile {
+  const trimmedEmail = (params.email || '').trim();
+  const safeEmail =
+    (trimmedEmail || `${params.uid}@google.user`).slice(0, 160) ||
+    `${params.uid}@google.user`.slice(0, 160);
+  const trimmedName = (params.displayName || '').trim();
+  const safeDisplayName = (trimmedName || trimmedEmail || 'Jamia Member').slice(0, 120);
+
+  return {
+    uid: params.uid.slice(0, 128),
+    displayName: safeDisplayName,
+    email: safeEmail,
+    role: params.isBootstrappedAdmin ? 'admin' : 'pending',
+    assignedClassIds: [],
+    assignedCourseIds: [],
+    linkedStudentIds: [],
+    preferredLanguage: 'en',
+    status: 'active',
+  };
+}
+
+export function canActorModifyUserRole(
+  actorUid: string | undefined | null,
+  targetUid: string,
+  nextRole: UserRole,
+  nextStatus: 'active' | 'inactive'
+): { allowed: boolean; reason?: string } {
+  if (actorUid && actorUid === targetUid && (nextRole !== 'admin' || nextStatus !== 'active')) {
+    return {
+      allowed: false,
+      reason: 'You cannot remove your own Admin role or deactivate your own account.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function applyUserRoleAssignment(
+  users: UserProfile[],
+  params: {
+    uid: string;
+    role: UserRole;
+    status: 'active' | 'inactive';
+    assignedClassIds: string[];
+    assignedCourseIds: string[];
+    linkedStudentIds: string[];
+  }
+): UserProfile[] {
+  const boundedClasses = params.assignedClassIds.slice(0, 30);
+  const boundedCourses = params.assignedCourseIds.slice(0, 40);
+  const boundedStudents = params.linkedStudentIds.slice(0, 20);
+  return users.map((u) =>
+    u.uid === params.uid
+      ? {
+          ...u,
+          role: params.role,
+          status: params.status,
+          assignedClassIds: boundedClasses,
+          assignedCourseIds: boundedCourses,
+          linkedStudentIds: boundedStudents,
+        }
+      : u
+  );
 }

@@ -241,6 +241,23 @@ export const translations = {
     auditTrail: 'Security & Grade Audit Trail',
     sendNotification: 'Send Announcement',
     markRead: 'Mark Read',
+
+    // User Accounts & Role Management
+    userAccountsTitle: 'User Accounts & Role Assignment',
+    userAccountsSubtitle: 'Anyone who signs in with Google appears here. Assign Admin, Teacher, or Guardian roles and access.',
+    refreshUsers: 'Refresh Users',
+    checkApprovalStatus: 'Check Approval Status',
+    accountInactiveTitle: 'Account Deactivated',
+    accountInactiveDesc: 'Your account is currently marked inactive. Please ask the Mohtamima (Admin) to reactivate your access.',
+    assignRole: 'Save Role & Access',
+    accountStatus: 'Account Status',
+    userRoleLabel: 'User Role',
+    assignedClasses: 'Assigned Classes',
+    assignedCourses: 'Assigned Courses',
+    linkedStudents: 'Linked Students',
+    allRoles: 'All Roles',
+    inactive: 'Inactive',
+    cannotDemoteSelf: 'You cannot remove your own Admin role or deactivate your own account.',
   },
   ur: {
     appName: 'جامعہ سیدہ فاطمۃ الزہراء للبنات',
@@ -484,6 +501,23 @@ export const translations = {
     auditTrail: 'سیکیورٹی اور نمبروں کا آڈٹ لاگ',
     sendNotification: 'اعلان ارسال کریں',
     markRead: 'پڑھا ہوا نشان زد کریں',
+
+    // User Accounts & Role Management
+    userAccountsTitle: 'صارف اکاؤنٹس اور کردار سازی',
+    userAccountsSubtitle: 'گوگل کے ذریعے لاگ ان ہونے والے تمام صارفین یہاں ظاہر ہوتے ہیں۔ انہیں مہتممہ، استاذہ یا ولی کا کردار اور رسائی تفویض کریں۔',
+    refreshUsers: 'صارفین تازہ کریں',
+    checkApprovalStatus: 'منظوری کی حالت چیک کریں',
+    accountInactiveTitle: 'اکاؤنٹ غیر فعال ہے',
+    accountInactiveDesc: 'آپ کا اکاؤنٹ فی الحال غیر فعال ہے۔ رسائی بحال کروانے کے لیے براہِ کرم مہتممہ سے رابطہ کریں۔',
+    assignRole: 'کردار اور رسائی محفوظ کریں',
+    accountStatus: 'اکاؤنٹ کی حالت',
+    userRoleLabel: 'صارف کا کردار',
+    assignedClasses: 'تفویض کردہ درجات',
+    assignedCourses: 'تفویض کردہ مضامین',
+    linkedStudents: 'منسلک طالبات',
+    allRoles: 'تمام کردار',
+    inactive: 'غیر فعال',
+    cannotDemoteSelf: 'آپ اپنا مہتممہ کا کردار یا فعال حیثیت خود ختم نہیں کر سکتے۔',
   },
 } as const;
 

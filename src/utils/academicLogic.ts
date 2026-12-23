@@ -79,7 +79,7 @@ export function calculateMonthlyAttendancePercentage(
 export function detectConsecutiveAbsences(
   records: Pick<AttendanceRecord, 'studentId' | 'date' | 'status'>[],
   studentId: string,
-  threshold = 3
+  threshold = 0
 ): { triggered: boolean; streak: number; lastAbsentDates: string[] } {
   const studentRecords = records
     .filter((r) => r.studentId === studentId)

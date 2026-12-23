@@ -1,30 +1,78 @@
 import React, { useState } from 'react';
-import { Globe, LogIn, ShieldCheck, BookOpen, GraduationCap, Users } from 'lucide-react';
+import { Globe, LogIn, ShieldCheck, BookOpen, GraduationCap, Users, RefreshCw, Ban } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { useData } from '../context/DataContext';
 
 const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
 const BANNER_SRC = '/src/assets/images/jamia_portal_banner_1797150207792.jpg';
 
+function formatGoogleAuthError(err: unknown, isRtl: boolean): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return isRtl
+      ? 'گوگل لاگ ان ونڈو بند کر دی گئی۔ دوبارہ کوشش کریں۔'
+      : 'Google sign-in popup was closed before completing. Please try again.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return isRtl
+      ? 'براؤزر نے پاپ اپ ونڈو بلاک کر دی ہے۔ براہِ کرم اس سائٹ کے لیے پاپ اپ کی اجازت دیں۔'
+      : 'Browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return isRtl
+      ? 'یہ ڈومین فائر بیس میں مجاز نہیں ہے۔ منتظم سے فائر بیس کنسول میں ڈومین شامل کرنے کو کہیں۔'
+      : 'This domain is not authorized in Firebase Authentication settings yet.';
+  }
+  return err instanceof Error ? err.message : 'Sign-in failed. Please try again.';
+}
+
 export function AuthScreen() {
   const { lang, setLang, t, isRtl } = useI18n();
-  const { signInGoogle, enterSandbox, firebaseUser, userProfile, signOut, activeRole } = useData();
+  const {
+    signInGoogle,
+    enterSandbox,
+    firebaseUser,
+    userProfile,
+    signOut,
+    activeRole,
+    authError: contextAuthError,
+    refreshUserProfile,
+  } = useData();
   const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [localAuthError, setLocalAuthError] = useState<string | null>(null);
+
+  const combinedAuthError = localAuthError || contextAuthError;
 
   const handleGoogleSignIn = async () => {
-    setAuthError(null);
+    setLocalAuthError(null);
     setSigningIn(true);
     try {
       await signInGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
+      setLocalAuthError(formatGoogleAuthError(err, isRtl));
     } finally {
       setSigningIn(false);
     }
   };
 
-  const isPendingUser = Boolean(firebaseUser && userProfile && activeRole === 'pending');
+  const handleCheckApproval = async () => {
+    setCheckingStatus(true);
+    setLocalAuthError(null);
+    try {
+      await refreshUserProfile();
+    } finally {
+      setCheckingStatus(false);
+    }
+  };
+
+  const isInactiveUser = Boolean(firebaseUser && userProfile?.status === 'inactive');
+  const isPendingUser = Boolean(
+    firebaseUser && (!userProfile || activeRole === 'pending') && !isInactiveUser
+  );
 
   return (
     <div className="min-h-screen bg-[#F9F8F4] text-[#112A26] flex flex-col">
@@ -123,18 +171,52 @@ export function AuthScreen() {
         </section>
 
         <section className="lg:col-span-5 bg-white border border-[#E2E8E5] rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
-          {isPendingUser ? (
+          {isInactiveUser || isPendingUser ? (
             <div className="space-y-4 my-auto">
-              <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
-                <ShieldCheck className="w-6 h-6" />
+              <div
+                className={`w-12 h-12 rounded-xl border flex items-center justify-center ${
+                  isInactiveUser
+                    ? 'bg-red-50 border-red-200 text-red-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-700'
+                }`}
+              >
+                {isInactiveUser ? <Ban className="w-6 h-6" /> : <ShieldCheck className="w-6 h-6" />}
               </div>
-              <h2 className="text-xl font-bold text-[#112A26]">{t('pendingApprovalTitle')}</h2>
-              <p className="text-sm text-[#4B635E] leading-relaxed">{t('pendingApprovalDesc')}</p>
-              <div className="text-xs text-[#4B635E] bg-[#F9F8F4] border border-[#E2E8E5] p-3 rounded-lg">
-                <div><strong>Email:</strong> {firebaseUser?.email}</div>
-                <div><strong>UID:</strong> <span className="font-mono-num">{firebaseUser?.uid}</span></div>
+              <h2 className="text-xl font-bold text-[#112A26]">
+                {isInactiveUser ? t('accountInactiveTitle') : t('pendingApprovalTitle')}
+              </h2>
+              <p className="text-sm text-[#4B635E] leading-relaxed">
+                {isInactiveUser ? t('accountInactiveDesc') : t('pendingApprovalDesc')}
+              </p>
+
+              {combinedAuthError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                  {combinedAuthError}
+                </div>
+              )}
+
+              <div className="text-xs text-[#4B635E] bg-[#F9F8F4] border border-[#E2E8E5] p-3 rounded-lg space-y-1">
+                <div>
+                  <strong>{isRtl ? 'نام:' : 'Name:'}</strong>{' '}
+                  {userProfile?.displayName || firebaseUser?.displayName || '-'}
+                </div>
+                <div>
+                  <strong>{isRtl ? 'ای میل:' : 'Email:'}</strong> {firebaseUser?.email}
+                </div>
+                <div>
+                  <strong>UID:</strong> <span className="font-mono-num">{firebaseUser?.uid}</span>
+                </div>
               </div>
               <div className="flex flex-wrap gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={checkingStatus}
+                  onClick={handleCheckApproval}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D5C53] text-white text-sm font-medium hover:bg-[#09433D] disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 ${checkingStatus ? 'animate-spin' : ''}`} />
+                  <span>{checkingStatus ? t('loading') : t('checkApprovalStatus')}</span>
+                </button>
                 <button
                   type="button"
                   onClick={signOut}
@@ -145,7 +227,7 @@ export function AuthScreen() {
                 <button
                   type="button"
                   onClick={() => enterSandbox('admin')}
-                  className="px-4 py-2.5 rounded-lg bg-[#0D5C53] text-white text-sm font-medium hover:bg-[#09433D]"
+                  className="px-4 py-2.5 rounded-lg border border-[#CBD5E1] text-sm font-medium text-[#0D5C53] hover:bg-[#F3F8F7]"
                 >
                   {t('exploreSandbox')}
                 </button>
@@ -160,13 +242,13 @@ export function AuthScreen() {
                 <p className="text-sm text-[#4B635E]">
                   {isRtl
                     ? 'لائیو فائر بیس ڈیٹا بیس تک رسائی کے لیے اپنے گوگل اکاؤنٹ سے لاگ ان کریں۔'
-                    : 'Authenticate with Google to access live Firestore institutional records.'}
+                    : 'Anyone can sign in with Google. An administrator assigns your portal role after your first login.'}
                 </p>
               </div>
 
-              {authError && (
+              {combinedAuthError && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                  {authError}
+                  {combinedAuthError}
                 </div>
               )}
 

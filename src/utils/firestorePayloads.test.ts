@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createInitialSeedDataset } from '../data/seedData';
 import {
+  applyUserRoleAssignment,
   buildAcademicYearId,
   buildAuditLogPayload,
+  buildUserProfilePayload,
+  canActorModifyUserRole,
   clampInt,
   clampNumber,
   createEmptyDataset,
@@ -159,4 +162,54 @@ test('stripUndefinedDeep removes nested undefined properties from arrays and obj
       { id: 'q2', sourceQuestionId: 'qb_1', marks: 2 },
     ],
   });
+});
+
+test('buildUserProfilePayload enforces non-empty bounded profile fields for any Google user', () => {
+  const regular = buildUserProfilePayload({
+    uid: 'uid_abc123',
+    displayName: '   ',
+    email: 'teacher@example.com',
+    isBootstrappedAdmin: false,
+  });
+  assert.equal(regular.role, 'pending');
+  assert.equal(regular.status, 'active');
+  assert.equal(regular.displayName, 'teacher@example.com');
+  assert.equal(regular.email, 'teacher@example.com');
+
+  const longName = buildUserProfilePayload({
+    uid: 'uid_admin',
+    displayName: 'A'.repeat(200),
+    email: null,
+    isBootstrappedAdmin: true,
+  });
+  assert.equal(longName.role, 'admin');
+  assert.equal(longName.displayName.length, 120);
+  assert.ok(longName.email.length > 0 && longName.email.length <= 160);
+});
+
+test('canActorModifyUserRole blocks self-demotion or self-deactivation while allowing changes to others', () => {
+  assert.equal(canActorModifyUserRole('u1', 'u1', 'teacher', 'active').allowed, false);
+  assert.equal(canActorModifyUserRole('u1', 'u1', 'admin', 'inactive').allowed, false);
+  assert.equal(canActorModifyUserRole('u1', 'u1', 'admin', 'active').allowed, true);
+  assert.equal(canActorModifyUserRole('u1', 'u2', 'teacher', 'active').allowed, true);
+  assert.equal(canActorModifyUserRole('u1', 'u2', 'guardian', 'inactive').allowed, true);
+});
+
+test('applyUserRoleAssignment updates target user role, status, and bounded access arrays', () => {
+  const users = [
+    buildUserProfilePayload({ uid: 'u1', displayName: 'Admin', email: 'a@jamia.org', isBootstrappedAdmin: true }),
+    buildUserProfilePayload({ uid: 'u2', displayName: 'Pending User', email: 'p@jamia.org', isBootstrappedAdmin: false }),
+  ];
+  const updated = applyUserRoleAssignment(users, {
+    uid: 'u2',
+    role: 'teacher',
+    status: 'active',
+    assignedClassIds: ['cls_ula'],
+    assignedCourseIds: ['crs_sarf', 'crs_nahw'],
+    linkedStudentIds: [],
+  });
+  assert.equal(updated[0].role, 'admin');
+  assert.equal(updated[1].role, 'teacher');
+  assert.deepEqual(updated[1].assignedClassIds, ['cls_ula']);
+  assert.deepEqual(updated[1].assignedCourseIds, ['crs_sarf', 'crs_nahw']);
 });

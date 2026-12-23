@@ -308,7 +308,7 @@ export function PaperGeneratorView() {
         sourceType: q.sourceType === 'bank' ? 'bank' : 'ai_generated',
         questionType: (q.questionType as QuestionType) || 'short',
         difficulty: (q.difficulty as DifficultyLevel) || 'medium',
-        marks: Number(q.marks) || 5,
+        marks: Number(q.marks) || 0,
         questionText: String(q.questionText || ''),
         options: Array.isArray(q.options) ? q.options.map(String) : [],
         correctAnswer: String(q.correctAnswer || ''),
