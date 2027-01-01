@@ -1,5 +1,5 @@
 import type { AppDataset } from '../data/seedData';
-import type { UserProfile, UserRole } from '../types';
+import type { StudentRegistration, TeacherRegistration, UserProfile, UserRole } from '../types';
 
 export function createEmptyDataset(actorUid = ''): AppDataset {
   return {
@@ -145,7 +145,7 @@ export function buildAuditLogPayload(params: {
   entityType: string;
   entityId: string;
   actorUid: string;
-  actorRole: 'admin' | 'teacher' | 'guardian';
+  actorRole: 'admin' | 'teacher' | 'student' | 'guardian';
   details: string;
 }): {
   id: string;
@@ -153,7 +153,7 @@ export function buildAuditLogPayload(params: {
   entityType: string;
   entityId: string;
   actorUid: string;
-  actorRole: 'admin' | 'teacher' | 'guardian';
+  actorRole: 'admin' | 'teacher' | 'student' | 'guardian';
   details: string;
 } {
   const safeId = params.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || `aud_${Date.now()}`;
@@ -279,3 +279,124 @@ export function applyUserRoleAssignment(
       : u
   );
 }
+
+export function validateRegistrationPassword(
+  password: string,
+  confirmPassword: string
+): { valid: boolean; reason?: 'short' | 'mismatch' } {
+  if (password.length < 6) {
+    return { valid: false, reason: 'short' };
+  }
+  if (password !== confirmPassword) {
+    return { valid: false, reason: 'mismatch' };
+  }
+  return { valid: true };
+}
+
+export function buildStudentRegistrationPayload(params: {
+  uid: string;
+  fullName: string;
+  fatherName: string;
+  dob: string;
+  address: string;
+  phone: string;
+  guardianPhone: string;
+  email: string;
+  requestedClassId: string;
+  photoUrl?: string;
+  additionalInfo?: string;
+}): StudentRegistration {
+  const safeUid = params.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return stripUndefinedDeep({
+    id: safeUid,
+    uid: safeUid,
+    fullName: params.fullName.trim().slice(0, 120),
+    fatherName: params.fatherName.trim().slice(0, 120),
+    dob: params.dob.trim().slice(0, 20),
+    address: params.address.trim().slice(0, 300),
+    phone: params.phone.trim().slice(0, 40),
+    guardianPhone: params.guardianPhone.trim().slice(0, 40),
+    email: params.email.trim().toLowerCase().slice(0, 160),
+    requestedClassId: params.requestedClassId.trim().slice(0, 128),
+    photoUrl: params.photoUrl ? params.photoUrl.trim().slice(0, 590) : undefined,
+    additionalInfo: params.additionalInfo ? params.additionalInfo.trim().slice(0, 500) : undefined,
+    status: 'pending',
+  });
+}
+
+export function buildTeacherRegistrationPayload(params: {
+  uid: string;
+  fullName: string;
+  fatherName: string;
+  dob: string;
+  address: string;
+  phone: string;
+  email: string;
+  qualifications: string;
+  teachingExperience: string;
+  specialization: string;
+  photoUrl?: string;
+  additionalInfo?: string;
+}): TeacherRegistration {
+  const safeUid = params.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return stripUndefinedDeep({
+    id: safeUid,
+    uid: safeUid,
+    fullName: params.fullName.trim().slice(0, 120),
+    fatherName: params.fatherName.trim().slice(0, 120),
+    dob: params.dob.trim().slice(0, 20),
+    address: params.address.trim().slice(0, 300),
+    phone: params.phone.trim().slice(0, 40),
+    email: params.email.trim().toLowerCase().slice(0, 160),
+    qualifications: params.qualifications.trim().slice(0, 200),
+    teachingExperience: params.teachingExperience.trim().slice(0, 200),
+    specialization: params.specialization.trim().slice(0, 200),
+    photoUrl: params.photoUrl ? params.photoUrl.trim().slice(0, 590) : undefined,
+    additionalInfo: params.additionalInfo ? params.additionalInfo.trim().slice(0, 500) : undefined,
+    status: 'pending',
+  });
+}
+
+export function getPortalHomePath(role: UserRole): string {
+  switch (role) {
+    case 'admin':
+      return '/admin/dashboard';
+    case 'teacher':
+      return '/teacher/dashboard';
+    case 'student':
+    case 'guardian':
+      return '/student/dashboard';
+    default:
+      return '/';
+  }
+}
+
+export function getPortalLoginPath(pathname: string): string {
+  if (pathname.startsWith('/admin')) return '/admin/login';
+  if (pathname.startsWith('/teacher')) return '/teacher/login';
+  if (pathname.startsWith('/student')) return '/student/login';
+  return '/';
+}
+
+export function canRoleAccessPortalPath(
+  pathname: string,
+  role: UserRole | null,
+  status: 'active' | 'inactive' | null
+): boolean {
+  if (
+    pathname === '/' ||
+    pathname === '/student/login' ||
+    pathname === '/student/register' ||
+    pathname === '/teacher/login' ||
+    pathname === '/teacher/register' ||
+    pathname === '/admin/login'
+  ) {
+    return true;
+  }
+  if (!role || role === 'pending' || status !== 'active') return false;
+  if (pathname.startsWith('/admin')) return role === 'admin';
+  if (pathname.startsWith('/teacher')) return role === 'teacher';
+  if (pathname.startsWith('/student')) return role === 'student' || role === 'guardian';
+  return false;
+}
+

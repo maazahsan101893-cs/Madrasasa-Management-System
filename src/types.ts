@@ -1,5 +1,7 @@
 export type Language = 'en' | 'ur';
-export type UserRole = 'admin' | 'teacher' | 'guardian' | 'pending';
+export type UserRole = 'admin' | 'teacher' | 'student' | 'guardian' | 'pending';
+export type RegistrationStatus = 'pending' | 'approved' | 'rejected';
+export type AccountType = 'student' | 'teacher' | 'guardian' | 'admin';
 export type AttendanceStatus = 'present' | 'absent' | 'leave';
 export type StudentStatus = 'active' | 'archived' | 'graduated';
 export type ExamType = 'monthly' | 'quarterly' | 'midterm' | 'pre_final' | 'final' | 'annual_6th';
@@ -25,12 +27,59 @@ export interface UserProfile {
   displayName: string;
   email: string;
   role: UserRole;
+  accountType?: AccountType;
   teacherId?: string;
+  studentId?: string;
+  registrationStatus?: RegistrationStatus;
+  rejectionRemarks?: string;
   assignedClassIds: string[];
   assignedCourseIds: string[];
   linkedStudentIds: string[];
   preferredLanguage?: Language;
   status: 'active' | 'inactive';
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StudentRegistration {
+  id: string;
+  uid: string;
+  fullName: string;
+  fatherName: string;
+  dob: string;
+  address: string;
+  phone: string;
+  guardianPhone: string;
+  email: string;
+  photoUrl?: string;
+  requestedClassId: string;
+  additionalInfo?: string;
+  status: RegistrationStatus;
+  reviewedByUid?: string;
+  reviewedAt?: string;
+  rejectionRemarks?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface TeacherRegistration {
+  id: string;
+  uid: string;
+  fullName: string;
+  fatherName: string;
+  dob: string;
+  address: string;
+  phone: string;
+  email: string;
+  photoUrl?: string;
+  qualifications: string;
+  teachingExperience: string;
+  specialization: string;
+  additionalInfo?: string;
+  status: RegistrationStatus;
+  reviewedByUid?: string;
+  reviewedAt?: string;
+  rejectionRemarks?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -112,6 +161,7 @@ export interface Student {
   classId: string;
   academicYearId: string;
   admissionDate: string;
+  studentUid?: string;
   guardianUid?: string;
   remarks?: string;
   status: StudentStatus;
@@ -334,8 +384,8 @@ export interface NotificationItem {
   titleUr?: string;
   messageEn: string;
   messageUr?: string;
-  type: 'attendance_alert' | 'result_published' | 'exam_notice' | 'general';
-  targetRole: 'all' | 'admin' | 'teacher' | 'guardian';
+  type: 'attendance_alert' | 'result_published' | 'exam_notice' | 'registration_alert' | 'general';
+  targetRole: 'all' | 'admin' | 'teacher' | 'student' | 'guardian';
   targetUid?: string;
   studentId?: string;
   read: boolean;
@@ -350,7 +400,7 @@ export interface AuditLog {
   entityType: string;
   entityId: string;
   actorUid: string;
-  actorRole: 'admin' | 'teacher' | 'guardian';
+  actorRole: 'admin' | 'teacher' | 'student' | 'guardian';
   details: string;
   createdAt?: unknown;
 }

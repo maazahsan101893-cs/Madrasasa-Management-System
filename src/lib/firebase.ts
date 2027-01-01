@@ -1,10 +1,15 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendEmailVerification,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut as firebaseSignOut,
+  updateProfile,
   type Auth,
+  type User,
 } from 'firebase/auth';
 import {
   doc,
@@ -61,6 +66,30 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function signInWithGooglePopup() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function registerWithEmailPassword(email: string, password: string, displayName?: string) {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  if (displayName && displayName.trim()) {
+    try {
+      await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) });
+    } catch {
+      // Non-fatal profile name sync
+    }
+  }
+  return cred;
+}
+
+export async function signInWithEmailPassword(email: string, password: string) {
+  return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function sendVerificationEmailToUser(user: User) {
+  try {
+    await sendEmailVerification(user);
+  } catch {
+    // Non-fatal: email verification can be retried later
+  }
 }
 
 export async function signOutFirebase() {

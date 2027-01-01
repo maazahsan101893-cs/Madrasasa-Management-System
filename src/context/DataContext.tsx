@@ -16,12 +16,15 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { createInitialSeedDataset, type AppDataset } from '../data/seedData';
+import type { AppDataset } from '../data/seedData';
 import {
   auth,
   db,
   handleFirestoreError,
   OperationType,
+  registerWithEmailPassword,
+  sendVerificationEmailToUser,
+  signInWithEmailPassword,
   signInWithGooglePopup,
   signOutFirebase,
   storage,
@@ -43,9 +46,11 @@ import type {
   NotificationItem,
   QuestionBankItem,
   Student,
+  StudentRegistration,
   SyllabusItem,
   SystemSettings,
   Teacher,
+  TeacherRegistration,
   UserProfile,
   UserRole,
   WeeklyTest,
@@ -62,6 +67,8 @@ import {
   applyUserRoleAssignment,
   buildAcademicYearId,
   buildAuditLogPayload,
+  buildStudentRegistrationPayload,
+  buildTeacherRegistrationPayload,
   buildUserProfilePayload,
   canActorModifyUserRole,
   clampInt,
@@ -73,6 +80,7 @@ import {
   removeTeacherFromDataset,
   sanitizeUpdatePatch,
   stripUndefinedDeep,
+  validateRegistrationPassword,
 } from '../utils/firestorePayloads';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'maaz.ahsan0017@gmail.com';
@@ -95,11 +103,49 @@ interface DataContextValue extends AppDataset {
   enterSandbox: (role: Exclude<UserRole, 'pending'>) => void;
   exitSandbox: () => void;
   signInGoogle: () => Promise<void>;
+  signInEmailPassword: (email: string, password: string) => Promise<UserProfile | null>;
+  registerStudent: (input: {
+    fullName: string;
+    fatherName: string;
+    dob: string;
+    address: string;
+    phone: string;
+    guardianPhone: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    requestedClassId: string;
+    photoFile?: File | null;
+    additionalInfo?: string;
+  }) => Promise<StudentRegistration>;
+  registerTeacher: (input: {
+    fullName: string;
+    fatherName: string;
+    dob: string;
+    address: string;
+    phone: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    qualifications: string;
+    teachingExperience: string;
+    specialization: string;
+    photoFile?: File | null;
+    additionalInfo?: string;
+  }) => Promise<TeacherRegistration>;
   signOut: () => Promise<void>;
   refreshLiveData: () => Promise<void>;
   refreshUserProfile: () => Promise<void>;
   refreshUsers: () => Promise<void>;
   seedInitialFirestore: () => Promise<void>;
+  studentRegistrations: StudentRegistration[];
+  teacherRegistrations: TeacherRegistration[];
+  myStudentRegistration: StudentRegistration | null;
+  myTeacherRegistration: TeacherRegistration | null;
+  approveStudentRegistration: (uid: string, classId: string, academicYearId: string) => Promise<void>;
+  rejectStudentRegistration: (uid: string, remarks: string) => Promise<void>;
+  approveTeacherRegistration: (uid: string, assignedClassIds: string[], assignedCourseIds: string[]) => Promise<void>;
+  rejectTeacherRegistration: (uid: string, remarks: string) => Promise<void>;
 
   // Core CRUD & Workflow Actions
   admitStudent: (input: Omit<Student, 'id' | 'studentCode' | 'rollNumber' | 'status'> & { photoFile?: File | null }) => Promise<Student>;
@@ -180,6 +226,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [sandboxUsers, setSandboxUsers] = useState<UserProfile[]>([]);
   const [liveState, setLiveState] = useState<AppDataset>(() => createEmptyDataset());
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [studentRegistrations, setStudentRegistrations] = useState<StudentRegistration[]>([]);
+  const [teacherRegistrations, setTeacherRegistrations] = useState<TeacherRegistration[]>([]);
+  const [myStudentRegistration, setMyStudentRegistration] = useState<StudentRegistration | null>(null);
+  const [myTeacherRegistration, setMyTeacherRegistration] = useState<TeacherRegistration | null>(null);
+  const registeringRef = useRef(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -251,11 +302,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const isBootstrappedEmail =
         firebaseUser?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
         firebaseUser?.emailVerified;
-      const role: 'admin' | 'teacher' | 'guardian' =
+      const role: 'admin' | 'teacher' | 'student' | 'guardian' =
         activeRole === 'admin' || isBootstrappedEmail
           ? 'admin'
           : activeRole === 'teacher'
           ? 'teacher'
+          : activeRole === 'student'
+          ? 'student'
           : 'guardian';
 
       if (isSandbox) {
@@ -306,7 +359,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const isAdmin = profile.role === 'admin';
       const isTeacher = profile.role === 'teacher';
+      const isStudent = profile.role === 'student';
       const isGuardian = profile.role === 'guardian';
+      const isStudentSide = isStudent || isGuardian;
 
       const fetchSafe = async <T,>(path: string, qRef = query(collection(db, path), limit(150))): Promise<T[]> => {
         try {
@@ -344,11 +399,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           'students',
           query(collection(db, 'students'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
         );
-      } else if (isGuardian) {
-        const byGuardianUid = await fetchSafe<Student>(
-          'students',
-          query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20))
-        );
+      } else if (isStudentSide) {
+        const byUid = isStudent
+          ? await fetchSafe<Student>(
+              'students',
+              query(collection(db, 'students'), where('studentUid', '==', profile.uid), limit(10))
+            )
+          : await fetchSafe<Student>(
+              'students',
+              query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20))
+            );
         const byLinkedIds =
           profile.linkedStudentIds.length > 0
             ? await fetchSafe<Student>(
@@ -357,7 +417,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               )
             : [];
         const merged = new Map<string, Student>();
-        for (const st of [...byGuardianUid, ...byLinkedIds]) {
+        for (const st of [...byUid, ...byLinkedIds]) {
           merged.set(st.id, st);
         }
         students = Array.from(merged.values());
@@ -386,7 +446,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           'attendance',
           query(collection(db, 'attendance'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
         );
-      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
+      } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
         attendance = await fetchSafe<AttendanceRecord>(
           'attendance',
           query(collection(db, 'attendance'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), limit(200))
@@ -419,16 +479,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           'marks',
           query(collection(db, 'marks'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
         );
-      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
-        marks = await fetchSafe<MarkEntry>(
+      } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
+        const weeklyMarks = await fetchSafe<MarkEntry>(
+          'marks',
+          query(
+            collection(db, 'marks'),
+            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
+            where('assessmentType', '==', 'weekly'),
+            limit(100)
+          )
+        );
+        const approvedMarks = await fetchSafe<MarkEntry>(
           'marks',
           query(
             collection(db, 'marks'),
             where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
             where('status', '==', 'approved'),
-            limit(200)
+            limit(100)
           )
         );
+        const mergedMarks = new Map<string, MarkEntry>();
+        for (const m of [...weeklyMarks, ...approvedMarks]) mergedMarks.set(m.id, m);
+        marks = Array.from(mergedMarks.values());
       }
 
       let results: CompiledResult[] = [];
@@ -439,7 +511,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           'results',
           query(collection(db, 'results'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
         );
-      } else if (isGuardian && profile.linkedStudentIds.length > 0) {
+      } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
         results = await fetchSafe<CompiledResult>(
           'results',
           query(
@@ -480,14 +552,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       const notifications = isAdmin
         ? await fetchSafe<NotificationItem>('notifications')
-        : await fetchSafe<NotificationItem>(
-            'notifications',
-            query(collection(db, 'notifications'), where('targetRole', 'in', ['all', profile.role]), limit(60))
-          );
+        : await (async () => {
+            const byRole = await fetchSafe<NotificationItem>(
+              'notifications',
+              query(collection(db, 'notifications'), where('targetRole', 'in', ['all', profile.role]), limit(60))
+            );
+            const byUid = await fetchSafe<NotificationItem>(
+              'notifications',
+              query(collection(db, 'notifications'), where('targetUid', '==', profile.uid), limit(40))
+            );
+            const merged = new Map<string, NotificationItem>();
+            for (const n of [...byRole, ...byUid]) merged.set(n.id, n);
+            return Array.from(merged.values());
+          })();
 
       const auditLogs = isAdmin ? await fetchSafe<AuditLog>('auditLogs', query(collection(db, 'auditLogs'), limit(100))) : [];
       const backups = isAdmin ? await fetchSafe<BackupSnapshot>('backups', query(collection(db, 'backups'), limit(30))) : [];
       const usersList = isAdmin ? (await fetchSafe<UserProfile>('users')).map(normalizeUserProfile) : [];
+      if (isAdmin) {
+        const sRegs = await fetchSafe<StudentRegistration>('studentRegistrations', query(collection(db, 'studentRegistrations'), limit(100)));
+        const tRegs = await fetchSafe<TeacherRegistration>('teacherRegistrations', query(collection(db, 'teacherRegistrations'), limit(100)));
+        setStudentRegistrations(sRegs);
+        setTeacherRegistrations(tRegs);
+      }
 
       let settings: SystemSettings = createEmptyDataset(profile.uid).settings;
       if (isAdmin || isTeacher) {
@@ -539,6 +626,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setUserProfile(null);
         setLiveState(createEmptyDataset());
         setAllUsers([]);
+        setStudentRegistrations([]);
+        setTeacherRegistrations([]);
+        setMyStudentRegistration(null);
+        setMyTeacherRegistration(null);
         if (!isSandboxRef.current) {
           setActiveYearId('');
         }
@@ -548,6 +639,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       isSandboxRef.current = false;
       setIsSandbox(false);
+      if (registeringRef.current) {
+        setAuthReady(true);
+        return;
+      }
       try {
         const userRef = doc(db, 'users', user.uid);
         const snap = await getDoc(userRef);
@@ -637,7 +732,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, [firebaseUser, isSandbox, loadLiveFirestore, userProfile]);
 
-  // Live listener for Admin so newly signed-in Google users appear immediately
+  // Live listener for Admin so newly signed-in users and pending registrations appear immediately
   useEffect(() => {
     if (
       isSandbox ||
@@ -647,7 +742,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     ) {
       return;
     }
-    const unsub = onSnapshot(
+    const unsubUsers = onSnapshot(
       query(collection(db, 'users'), limit(150)),
       (snap) => {
         setAllUsers(snap.docs.map((d) => normalizeUserProfile(d.data() as UserProfile)));
@@ -656,8 +751,54 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         console.error('Users list listener error:', err);
       }
     );
-    return unsub;
+    const unsubStudentRegs = onSnapshot(
+      query(collection(db, 'studentRegistrations'), limit(100)),
+      (snap) => {
+        setStudentRegistrations(snap.docs.map((d) => d.data() as StudentRegistration));
+      },
+      (err) => {
+        console.error('Student registrations listener error:', err);
+      }
+    );
+    const unsubTeacherRegs = onSnapshot(
+      query(collection(db, 'teacherRegistrations'), limit(100)),
+      (snap) => {
+        setTeacherRegistrations(snap.docs.map((d) => d.data() as TeacherRegistration));
+      },
+      (err) => {
+        console.error('Teacher registrations listener error:', err);
+      }
+    );
+    return () => {
+      unsubUsers();
+      unsubStudentRegs();
+      unsubTeacherRegs();
+    };
   }, [firebaseUser, isSandbox, userProfile?.role, userProfile?.status]);
+
+  // Live listener for a signed-in applicant's own registration status
+  useEffect(() => {
+    if (isSandbox || !firebaseUser) return;
+    if (userProfile?.role === 'admin') return;
+    const unsubS = onSnapshot(
+      doc(db, 'studentRegistrations', firebaseUser.uid),
+      (snap) => {
+        setMyStudentRegistration(snap.exists() ? (snap.data() as StudentRegistration) : null);
+      },
+      () => {}
+    );
+    const unsubT = onSnapshot(
+      doc(db, 'teacherRegistrations', firebaseUser.uid),
+      (snap) => {
+        setMyTeacherRegistration(snap.exists() ? (snap.data() as TeacherRegistration) : null);
+      },
+      () => {}
+    );
+    return () => {
+      unsubS();
+      unsubT();
+    };
+  }, [firebaseUser, isSandbox, userProfile?.role]);
 
   const refreshLiveData = useCallback(async () => {
     if (userProfile && !isSandbox) {
@@ -729,68 +870,556 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     await signOutFirebase();
   };
 
-  const seedInitialFirestore = async () => {
-    if (!firebaseUser || activeRole !== 'admin') return;
-    const seed = createInitialSeedDataset(firebaseUser.uid);
+  const signInEmailPassword = async (email: string, password: string): Promise<UserProfile | null> => {
+    setAuthError(null);
     try {
-      const existingYears = new Set(liveState.academicYears.map((y) => y.id));
-      const existingClasses = new Set(liveState.classes.map((c) => c.id));
-      const existingCourses = new Set(liveState.courses.map((c) => c.id));
-      const existingTeachers = new Set(liveState.teachers.map((t) => t.id));
-      const existingStudents = new Set(liveState.students.map((s) => s.id));
-      const existingSyllabus = new Set(liveState.syllabus.map((s) => s.id));
-      const existingQb = new Set(liveState.questionBank.map((q) => q.id));
+      const cred = await signInWithEmailPassword(email, password);
+      const snap = await getDoc(doc(db, 'users', cred.user.uid));
+      if (snap.exists()) {
+        const profile = normalizeUserProfile(snap.data() as UserProfile);
+        setUserProfile(profile);
+        await loadLiveFirestore(profile);
+        return profile;
+      }
+      return null;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Email/password sign-in failed.';
+      setAuthError(message);
+      throw err;
+    }
+  };
 
-      const batch = writeBatch(db);
-      for (const y of seed.academicYears) {
-        if (!existingYears.has(y.id)) {
-          batch.set(doc(db, 'academicYears', y.id), { ...y, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  const registerStudent: DataContextValue['registerStudent'] = async (input) => {
+    const pwCheck = validateRegistrationPassword(input.password, input.confirmPassword);
+    if (!pwCheck.valid) {
+      throw new Error(
+        pwCheck.reason === 'short'
+          ? 'Password must be at least 6 characters long.'
+          : 'Passwords do not match.'
+      );
+    }
+    setAuthError(null);
+    registeringRef.current = true;
+    try {
+      const cred = await registerWithEmailPassword(input.email, input.password, input.fullName);
+      const uid = cred.user.uid;
+      await sendVerificationEmailToUser(cred.user);
+
+      let photoUrl: string | undefined;
+      if (input.photoFile) {
+        try {
+          const safeName = input.photoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+          const photoRef = ref(storage, `registrations/students/${uid}/${safeName}`);
+          await uploadBytes(photoRef, input.photoFile);
+          photoUrl = await getDownloadURL(photoRef);
+        } catch (uploadErr) {
+          console.warn('Student registration photo upload skipped:', uploadErr);
         }
       }
-      for (const c of seed.classes) {
-        if (!existingClasses.has(c.id)) {
-          batch.set(doc(db, 'classes', c.id), { ...c, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      for (const crs of seed.courses) {
-        if (!existingCourses.has(crs.id)) {
-          batch.set(doc(db, 'courses', crs.id), { ...crs, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      for (const tch of seed.teachers) {
-        if (!existingTeachers.has(tch.id)) {
-          batch.set(doc(db, 'teachers', tch.id), { ...tch, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      for (const s of seed.students) {
-        if (!existingStudents.has(s.id)) {
-          batch.set(doc(db, 'students', s.id), { ...s, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      for (const syl of seed.syllabus) {
-        if (!existingSyllabus.has(syl.id)) {
-          batch.set(doc(db, 'syllabus', syl.id), { ...syl, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      for (const qb of seed.questionBank) {
-        if (!existingQb.has(qb.id)) {
-          batch.set(doc(db, 'questionBank', qb.id), { ...qb, teacherUid: firebaseUser.uid, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
-        }
-      }
-      const settingsSnap = await getDoc(doc(db, 'systemSettings', 'global'));
-      if (!settingsSnap.exists()) {
-        batch.set(doc(db, 'systemSettings', 'global'), {
-          ...seed.settings,
-          updatedByUid: firebaseUser.uid,
+
+      const profile: UserProfile = {
+        uid,
+        displayName: input.fullName.trim().slice(0, 120),
+        email: input.email.trim().toLowerCase().slice(0, 160),
+        role: 'pending',
+        accountType: 'student',
+        registrationStatus: 'pending',
+        assignedClassIds: [],
+        assignedCourseIds: [],
+        linkedStudentIds: [],
+        preferredLanguage: 'en',
+        status: 'active',
+      };
+      await setDoc(doc(db, 'users', uid), {
+        ...profile,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const registration = buildStudentRegistrationPayload({
+        uid,
+        fullName: input.fullName,
+        fatherName: input.fatherName,
+        dob: input.dob,
+        address: input.address,
+        phone: input.phone,
+        guardianPhone: input.guardianPhone,
+        email: input.email,
+        requestedClassId: input.requestedClassId,
+        photoUrl,
+        additionalInfo: input.additionalInfo,
+      });
+      await setDoc(doc(db, 'studentRegistrations', uid), {
+        ...registration,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await setDoc(doc(db, 'notifications', `ntf_reg_${uid}`), {
+          id: `ntf_reg_${uid}`,
+          titleEn: 'New Student Registration',
+          titleUr: 'طالبہ کی نئی رجسٹریشن',
+          messageEn: `${registration.fullName} submitted a student registration request for ${registration.requestedClassId}.`,
+          messageUr: `${registration.fullName} نے ${registration.requestedClassId} کے لیے داخلے کی درخواست جمع کرائی ہے۔`,
+          type: 'registration_alert',
+          targetRole: 'admin',
+          read: false,
+          createdByUid: uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } catch (ntfErr) {
+        console.warn('Registration admin notification skipped:', ntfErr);
       }
+
+      setUserProfile(profile);
+      setMyStudentRegistration(registration);
+      return registration;
+    } finally {
+      registeringRef.current = false;
+    }
+  };
+
+  const registerTeacher: DataContextValue['registerTeacher'] = async (input) => {
+    const pwCheck = validateRegistrationPassword(input.password, input.confirmPassword);
+    if (!pwCheck.valid) {
+      throw new Error(
+        pwCheck.reason === 'short'
+          ? 'Password must be at least 6 characters long.'
+          : 'Passwords do not match.'
+      );
+    }
+    setAuthError(null);
+    registeringRef.current = true;
+    try {
+      const cred = await registerWithEmailPassword(input.email, input.password, input.fullName);
+      const uid = cred.user.uid;
+      await sendVerificationEmailToUser(cred.user);
+
+      let photoUrl: string | undefined;
+      if (input.photoFile) {
+        try {
+          const safeName = input.photoFile.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+          const photoRef = ref(storage, `registrations/teachers/${uid}/${safeName}`);
+          await uploadBytes(photoRef, input.photoFile);
+          photoUrl = await getDownloadURL(photoRef);
+        } catch (uploadErr) {
+          console.warn('Teacher registration photo upload skipped:', uploadErr);
+        }
+      }
+
+      const profile: UserProfile = {
+        uid,
+        displayName: input.fullName.trim().slice(0, 120),
+        email: input.email.trim().toLowerCase().slice(0, 160),
+        role: 'pending',
+        accountType: 'teacher',
+        registrationStatus: 'pending',
+        assignedClassIds: [],
+        assignedCourseIds: [],
+        linkedStudentIds: [],
+        preferredLanguage: 'en',
+        status: 'active',
+      };
+      await setDoc(doc(db, 'users', uid), {
+        ...profile,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const registration = buildTeacherRegistrationPayload({
+        uid,
+        fullName: input.fullName,
+        fatherName: input.fatherName,
+        dob: input.dob,
+        address: input.address,
+        phone: input.phone,
+        email: input.email,
+        qualifications: input.qualifications,
+        teachingExperience: input.teachingExperience,
+        specialization: input.specialization,
+        photoUrl,
+        additionalInfo: input.additionalInfo,
+      });
+      await setDoc(doc(db, 'teacherRegistrations', uid), {
+        ...registration,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      try {
+        await setDoc(doc(db, 'notifications', `ntf_reg_${uid}`), {
+          id: `ntf_reg_${uid}`,
+          titleEn: 'New Teacher Registration',
+          titleUr: 'معلمہ کی نئی رجسٹریشن',
+          messageEn: `${registration.fullName} submitted a teacher registration request (${registration.qualifications}).`,
+          messageUr: `${registration.fullName} نے معلمہ کی رجسٹریشن کی درخواست جمع کرائی ہے (${registration.qualifications})۔`,
+          type: 'registration_alert',
+          targetRole: 'admin',
+          read: false,
+          createdByUid: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (ntfErr) {
+        console.warn('Registration admin notification skipped:', ntfErr);
+      }
+
+      setUserProfile(profile);
+      setMyTeacherRegistration(registration);
+      return registration;
+    } finally {
+      registeringRef.current = false;
+    }
+  };
+
+  const approveStudentRegistration = async (uid: string, classId: string, academicYearId: string) => {
+    if (!firebaseUser || activeRole !== 'admin') {
+      throw new Error('Only authorized administrators can approve registrations.');
+    }
+    const reg = studentRegistrations.find((r) => r.uid === uid);
+    if (!reg) throw new Error('Student registration record not found.');
+    if (reg.status !== 'pending') {
+      throw new Error('This registration has already been reviewed.');
+    }
+    if (!classId || !academicYearId) {
+      throw new Error('Please select an Academic Year and Class before approving.');
+    }
+
+    const yearObj = liveState.academicYears.find((y) => y.id === academicYearId);
+    const studentCode = generateStudentId(
+      yearObj?.label || new Date().getFullYear().toString(),
+      liveState.students.map((s) => s.studentCode)
+    );
+    const rollNumber = clampInt(
+      getNextRollNumber(classId, academicYearId, liveState.students),
+      1,
+      99999,
+      1
+    );
+    const studentId = makeId('std');
+    const enrollmentId = makeId('enr');
+    const reviewedAt = new Date().toISOString();
+    const admissionDate = reviewedAt.slice(0, 10);
+
+    const newStudent: Student = stripUndefinedDeep({
+      id: studentId,
+      studentCode,
+      rollNumber,
+      name: reg.fullName.trim().slice(0, 120),
+      guardianName: reg.fatherName.trim().slice(0, 120),
+      dob: reg.dob.slice(0, 20),
+      address: reg.address.slice(0, 300),
+      phone: reg.phone.slice(0, 40),
+      guardianPhone: reg.guardianPhone.slice(0, 40),
+      photoUrl: reg.photoUrl ? reg.photoUrl.slice(0, 590) : undefined,
+      classId,
+      academicYearId,
+      admissionDate,
+      studentUid: uid,
+      remarks: reg.additionalInfo ? reg.additionalInfo.slice(0, 500) : undefined,
+      status: 'active',
+    });
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'students', studentId), {
+        ...newStudent,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'enrollments', enrollmentId), {
+        id: enrollmentId,
+        studentId,
+        classId,
+        academicYearId,
+        rollNumber,
+        status: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'studentRegistrations', uid), {
+        status: 'approved',
+        reviewedByUid: firebaseUser.uid,
+        reviewedAt,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', uid), {
+        role: 'student',
+        accountType: 'student',
+        studentId,
+        linkedStudentIds: [studentId],
+        registrationStatus: 'approved',
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      });
+      const ntfId = makeId('ntf');
+      batch.set(doc(db, 'notifications', ntfId), {
+        id: ntfId,
+        titleEn: 'Student Registration Approved',
+        titleUr: 'طالبہ کی رجسٹریشن منظور ہو گئی',
+        messageEn: `Congratulations! Your student account (${studentCode}) has been approved. You can now access the Student Portal.`,
+        messageUr: `مبارک ہو! آپ کا طالبہ اکاؤنٹ (${studentCode}) منظور کر لیا گیا ہے۔ اب آپ اسٹوڈنٹ پورٹل استعمال کر سکتی ہیں۔`,
+        type: 'general',
+        targetRole: 'student',
+        targetUid: uid,
+        studentId,
+        read: false,
+        createdByUid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       await batch.commit();
-      await loadLiveFirestore(userProfile!);
-      showToast('success', 'Initial Jamia curriculum & records seeded to Firestore.');
+
+      setLiveState((prev) => ({ ...prev, students: [newStudent, ...prev.students] }));
+      await appendAudit(
+        'STUDENT_REGISTRATION_APPROVED',
+        'studentRegistrations',
+        uid,
+        `Approved student ${reg.fullName} as ${studentCode}`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'seedInitialFirestore');
+      handleFirestoreError(err, OperationType.WRITE, `studentRegistrations/${uid}`);
+    }
+  };
+
+  const rejectStudentRegistration = async (uid: string, remarks: string) => {
+    if (!firebaseUser || activeRole !== 'admin') {
+      throw new Error('Only authorized administrators can reject registrations.');
+    }
+    const reg = studentRegistrations.find((r) => r.uid === uid);
+    if (!reg) throw new Error('Student registration record not found.');
+    if (reg.status !== 'pending') {
+      throw new Error('This registration has already been reviewed.');
+    }
+    const safeRemarks = remarks.trim().slice(0, 500) || 'Application did not meet admission criteria.';
+    const reviewedAt = new Date().toISOString();
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'studentRegistrations', uid), {
+        status: 'rejected',
+        reviewedByUid: firebaseUser.uid,
+        reviewedAt,
+        rejectionRemarks: safeRemarks,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', uid), {
+        role: 'pending',
+        registrationStatus: 'rejected',
+        rejectionRemarks: safeRemarks,
+        updatedAt: serverTimestamp(),
+      });
+      const ntfId = makeId('ntf');
+      batch.set(doc(db, 'notifications', ntfId), {
+        id: ntfId,
+        titleEn: 'Student Registration Update',
+        titleUr: 'طالبہ کی رجسٹریشن سے متعلق اطلاع',
+        messageEn: `Your student registration was not approved. Remarks: ${safeRemarks}`,
+        messageUr: `آپ کی طالبہ رجسٹریشن منظور نہیں کی جا سکی۔ وجہ: ${safeRemarks}`,
+        type: 'general',
+        targetRole: 'student',
+        targetUid: uid,
+        read: false,
+        createdByUid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await appendAudit(
+        'STUDENT_REGISTRATION_REJECTED',
+        'studentRegistrations',
+        uid,
+        `Rejected student ${reg.fullName}: ${safeRemarks}`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `studentRegistrations/${uid}`);
+    }
+  };
+
+  const approveTeacherRegistration = async (
+    uid: string,
+    assignedClassIds: string[],
+    assignedCourseIds: string[]
+  ) => {
+    if (!firebaseUser || activeRole !== 'admin') {
+      throw new Error('Only authorized administrators can approve registrations.');
+    }
+    const reg = teacherRegistrations.find((r) => r.uid === uid);
+    if (!reg) throw new Error('Teacher registration record not found.');
+    if (reg.status !== 'pending') {
+      throw new Error('This registration has already been reviewed.');
+    }
+
+    const boundedClasses = assignedClassIds.slice(0, 20);
+    const boundedCourses = assignedCourseIds.slice(0, 30);
+    const teacherId = makeId('tch');
+    const reviewedAt = new Date().toISOString();
+
+    const newTeacher: Teacher = stripUndefinedDeep({
+      id: teacherId,
+      uid,
+      name: reg.fullName.trim().slice(0, 120),
+      email: reg.email.trim().slice(0, 160),
+      phone: reg.phone.trim().slice(0, 40),
+      qualification: reg.qualifications.trim().slice(0, 160),
+      assignedClassIds: boundedClasses,
+      assignedCourseIds: boundedCourses,
+      status: 'active',
+    });
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'teachers', teacherId), {
+        ...newTeacher,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'teacherRegistrations', uid), {
+        status: 'approved',
+        reviewedByUid: firebaseUser.uid,
+        reviewedAt,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', uid), {
+        role: 'teacher',
+        accountType: 'teacher',
+        teacherId,
+        assignedClassIds: boundedClasses,
+        assignedCourseIds: boundedCourses,
+        registrationStatus: 'approved',
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      });
+      for (const clsId of boundedClasses) {
+        const cls = liveState.classes.find((c) => c.id === clsId);
+        if (cls && !cls.teacherIds.includes(teacherId)) {
+          batch.update(doc(db, 'classes', clsId), {
+            teacherIds: [...cls.teacherIds, teacherId].slice(0, 20),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      for (const crsId of boundedCourses) {
+        const crs = liveState.courses.find((c) => c.id === crsId);
+        if (crs && !crs.teacherIds.includes(teacherId)) {
+          batch.update(doc(db, 'courses', crsId), {
+            teacherIds: [...crs.teacherIds, teacherId].slice(0, 20),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      const ntfId = makeId('ntf');
+      batch.set(doc(db, 'notifications', ntfId), {
+        id: ntfId,
+        titleEn: 'Teacher Registration Approved',
+        titleUr: 'معلمہ کی رجسٹریشن منظور ہو گئی',
+        messageEn: 'Your teacher account has been approved by the Administrator. You can now access the Teacher Portal.',
+        messageUr: 'مہتممہ نے آپ کا معلمہ اکاؤنٹ منظور کر لیا ہے۔ اب آپ ٹیچر پورٹل استعمال کر سکتی ہیں۔',
+        type: 'general',
+        targetRole: 'teacher',
+        targetUid: uid,
+        read: false,
+        createdByUid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      setLiveState((prev) => ({
+        ...prev,
+        teachers: [newTeacher, ...prev.teachers],
+        classes: prev.classes.map((c) =>
+          boundedClasses.includes(c.id) && !c.teacherIds.includes(teacherId)
+            ? { ...c, teacherIds: [...c.teacherIds, teacherId].slice(0, 20) }
+            : c
+        ),
+        courses: prev.courses.map((c) =>
+          boundedCourses.includes(c.id) && !c.teacherIds.includes(teacherId)
+            ? { ...c, teacherIds: [...c.teacherIds, teacherId].slice(0, 20) }
+            : c
+        ),
+      }));
+      await appendAudit(
+        'TEACHER_REGISTRATION_APPROVED',
+        'teacherRegistrations',
+        uid,
+        `Approved teacher ${reg.fullName} with ${boundedClasses.length} classes and ${boundedCourses.length} courses`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `teacherRegistrations/${uid}`);
+    }
+  };
+
+  const rejectTeacherRegistration = async (uid: string, remarks: string) => {
+    if (!firebaseUser || activeRole !== 'admin') {
+      throw new Error('Only authorized administrators can reject registrations.');
+    }
+    const reg = teacherRegistrations.find((r) => r.uid === uid);
+    if (!reg) throw new Error('Teacher registration record not found.');
+    if (reg.status !== 'pending') {
+      throw new Error('This registration has already been reviewed.');
+    }
+    const safeRemarks = remarks.trim().slice(0, 500) || 'Application was not approved at this time.';
+    const reviewedAt = new Date().toISOString();
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'teacherRegistrations', uid), {
+        status: 'rejected',
+        reviewedByUid: firebaseUser.uid,
+        reviewedAt,
+        rejectionRemarks: safeRemarks,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', uid), {
+        role: 'pending',
+        registrationStatus: 'rejected',
+        rejectionRemarks: safeRemarks,
+        updatedAt: serverTimestamp(),
+      });
+      const ntfId = makeId('ntf');
+      batch.set(doc(db, 'notifications', ntfId), {
+        id: ntfId,
+        titleEn: 'Teacher Registration Update',
+        titleUr: 'معلمہ کی رجسٹریشن سے متعلق اطلاع',
+        messageEn: `Your teacher registration was not approved. Remarks: ${safeRemarks}`,
+        messageUr: `آپ کی معلمہ رجسٹریشن منظور نہیں کی جا سکی۔ وجہ: ${safeRemarks}`,
+        type: 'general',
+        targetRole: 'teacher',
+        targetUid: uid,
+        read: false,
+        createdByUid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+
+      await appendAudit(
+        'TEACHER_REGISTRATION_REJECTED',
+        'teacherRegistrations',
+        uid,
+        `Rejected teacher ${reg.fullName}: ${safeRemarks}`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `teacherRegistrations/${uid}`);
+    }
+  };
+
+  const seedInitialFirestore = async () => {
+    // Zero-default-records policy: never auto-insert demo students, teachers, classes, or courses.
+    if (!firebaseUser || activeRole !== 'admin') return;
+    const settingsSnap = await getDoc(doc(db, 'systemSettings', 'global'));
+    if (!settingsSnap.exists()) {
+      const zeroSettings = createEmptyDataset(firebaseUser.uid).settings;
+      await setDoc(doc(db, 'systemSettings', 'global'), {
+        ...zeroSettings,
+        updatedByUid: firebaseUser.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
   };
 
@@ -2194,11 +2823,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         enterSandbox,
         exitSandbox,
         signInGoogle,
+        signInEmailPassword,
+        registerStudent,
+        registerTeacher,
         signOut,
         refreshLiveData,
         refreshUserProfile,
         refreshUsers,
         seedInitialFirestore,
+        studentRegistrations: isSandbox ? [] : studentRegistrations,
+        teacherRegistrations: isSandbox ? [] : teacherRegistrations,
+        myStudentRegistration: isSandbox ? null : myStudentRegistration,
+        myTeacherRegistration: isSandbox ? null : myTeacherRegistration,
+        approveStudentRegistration,
+        rejectStudentRegistration,
+        approveTeacherRegistration,
+        rejectTeacherRegistration,
         admitStudent,
         updateStudent,
         deleteStudent,

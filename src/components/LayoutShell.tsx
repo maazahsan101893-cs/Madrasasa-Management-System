@@ -93,7 +93,7 @@ export function LayoutShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter(
-    (item) => activeRole !== 'pending' && item.roles.includes(activeRole)
+    (item) => activeRole !== 'pending' && activeRole !== 'student' && item.roles.includes(activeRole)
   );
   const unreadCount = notifications.filter((n) => !n.read).length;
   const pendingUsersCount = activeRole === 'admin' ? allUsers.filter((u) => u.role === 'pending').length : 0;

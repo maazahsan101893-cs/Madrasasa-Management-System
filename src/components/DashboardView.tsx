@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   BarChart,
   Bar,
@@ -10,7 +10,7 @@ import {
   AreaChart,
   Area,
 } from 'recharts';
-import { AlertTriangle, ArrowRight, Database, Download } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Download } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { useData } from '../context/DataContext';
 import { calculateMonthlyAttendancePercentage, calculateSyllabusProgress } from '../utils/academicLogic';
@@ -38,10 +38,8 @@ export function DashboardView({ onNavigate }: { onNavigate: (tab: NavSection) =>
     results,
     notifications,
     auditLogs,
-    seedInitialFirestore,
     showToast,
   } = useData();
-  const [seeding, setSeeding] = useState(false);
 
   const yearStudents = students.filter((s) => s.academicYearId === activeYearId && s.status === 'active');
   const yearAttendance = attendance.filter((a) => a.academicYearId === activeYearId);
@@ -267,37 +265,6 @@ export function DashboardView({ onNavigate }: { onNavigate: (tab: NavSection) =>
 
   return (
     <div className="space-y-6">
-      {!isSandbox && classes.length === 0 && (
-        <div className="bg-white border border-[#0D5C53] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-bold text-[#0B4F4A]">{t('initializeDatabase')}</h2>
-            <p className="text-xs text-[#4B635E] mt-1">
-              {isRtl
-                ? 'اپنے فائر اسٹور ڈیٹا بیس میں ابتدائی درجات، مضامین (صرف، نحو، فقہ، ترجمہ، عقیدہ) اور نصاب شامل کریں۔'
-                : 'Populate initial classes, Sarf/Nahw/Fiqh/Tarjuma/Aqeeda courses, sample students, and question bank in Firestore.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={seeding}
-            onClick={async () => {
-              setSeeding(true);
-              try {
-                await seedInitialFirestore();
-              } catch {
-                showToast('error', t('saveError'));
-              } finally {
-                setSeeding(false);
-              }
-            }}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#0D5C53] text-white text-sm font-semibold hover:bg-[#09433D] disabled:opacity-60"
-          >
-            <Database className="w-4 h-4" />
-            <span>{seeding ? t('loading') : t('initializeDatabase')}</span>
-          </button>
-        </div>
-      )}
-
       {/* 8 Summary KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E2E8E5] rounded-xl p-4">
@@ -338,38 +305,50 @@ export function DashboardView({ onNavigate }: { onNavigate: (tab: NavSection) =>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border border-[#E2E8E5] rounded-xl p-5">
           <h2 className="text-sm font-bold text-[#112A26] mb-4">{t('attendanceTrends')}</h2>
-          <div className="h-64 w-full" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={attendanceTrendData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8E5" />
-                <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#4B635E' }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#4B635E' }} />
-                <Tooltip />
-                <Area
-                  type="monotone"
-                  dataKey="attendancePct"
-                  stroke="#0D5C53"
-                  fill="#CBE2DF"
-                  strokeWidth={2}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+          {attendanceTrendData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-sm text-[#4B635E]">
+              {t('noAttendanceRecords')}
+            </div>
+          ) : (
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={attendanceTrendData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8E5" />
+                  <XAxis dataKey="date" tick={{ fontSize: 11, fill: '#4B635E' }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#4B635E' }} />
+                  <Tooltip />
+                  <Area
+                    type="monotone"
+                    dataKey="attendancePct"
+                    stroke="#0D5C53"
+                    fill="#CBE2DF"
+                    strokeWidth={2}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
 
         <div className="bg-white border border-[#E2E8E5] rounded-xl p-5">
           <h2 className="text-sm font-bold text-[#112A26] mb-4">{t('classDistribution')}</h2>
-          <div className="h-64 w-full" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={classChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8E5" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#4B635E' }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#4B635E' }} />
-                <Tooltip />
-                <Bar dataKey="students" fill="#0D5C53" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {classChartData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-sm text-[#4B635E]">
+              {t('noClassesYet')}
+            </div>
+          ) : (
+            <div className="h-64 w-full" dir="ltr">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={classChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8E5" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#4B635E' }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#4B635E' }} />
+                  <Tooltip />
+                  <Bar dataKey="students" fill="#0D5C53" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
       </div>
 

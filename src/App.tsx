@@ -1,30 +1,68 @@
-import React, { useState } from 'react';
+import React, { useEffect } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { I18nProvider, useI18n } from './i18n/I18nContext';
 import { DataProvider, useData } from './context/DataContext';
-import { AuthScreen } from './components/AuthScreen';
-import { LayoutShell, type NavSection } from './components/LayoutShell';
-import { DashboardView } from './components/DashboardView';
-import { StudentsView } from './components/StudentsView';
-import { AcademicsView } from './components/AcademicsView';
-import { SyllabusView } from './components/SyllabusView';
-import { AttendanceView } from './components/AttendanceView';
-import { ExaminationsView, ResultsView, WeeklyTestsView } from './components/ExamsAndResultsView';
-import { PaperGeneratorView, QuestionBankView } from './components/QuestionBankAndPaperView';
-import { PaperCheckingView } from './components/PaperCheckingView';
+import { useRoute } from './lib/router';
 import {
-  AcademicYearsView,
-  NotificationsView,
-  SettingsAndBackupsView,
-  UsersView,
-} from './components/AdminOpsViews';
+  canRoleAccessPortalPath,
+  getPortalHomePath,
+  getPortalLoginPath,
+} from './utils/firestorePayloads';
+import { PortalLanding } from './components/PortalLanding';
+import {
+  AdminLoginPage,
+  RegistrationStatusScreen,
+  StudentLoginPage,
+  StudentRegisterPage,
+  TeacherLoginPage,
+  TeacherRegisterPage,
+} from './components/PortalAuthPages';
+import { StudentPortal } from './components/StudentPortal';
+import { TeacherPortal } from './components/TeacherPortal';
+import { AdminPortal } from './components/AdminPortal';
 
 function AppRouter() {
   const { t } = useI18n();
-  const { authReady, loadingData, firebaseUser, userProfile, isSandbox, activeRole } = useData();
-  const [activeTab, setActiveTab] = useState<NavSection>('dashboard');
+  const { path, navigate } = useRoute();
+  const { authReady, loadingData, firebaseUser, userProfile, activeRole } = useData();
 
-  if ((!authReady || loadingData) && !isSandbox) {
+  const isAuthPage =
+    path === '/student/login' ||
+    path === '/student/register' ||
+    path === '/teacher/login' ||
+    path === '/teacher/register' ||
+    path === '/admin/login';
+
+  const isProtectedPortal =
+    (path.startsWith('/student/') && !isAuthPage) ||
+    (path.startsWith('/teacher/') && !isAuthPage) ||
+    (path.startsWith('/admin/') && !isAuthPage);
+
+  // Strict route guard redirecting unauthorized cross-portal navigation
+  useEffect(() => {
+    if (!authReady) return;
+
+    const signedIn = Boolean(firebaseUser && userProfile);
+    const active = Boolean(signedIn && activeRole !== 'pending' && userProfile?.status === 'active');
+
+    // Logged-in active user visiting landing or login page -> redirect to their dedicated portal dashboard
+    if (active && (path === '/student/login' || path === '/teacher/login' || path === '/admin/login')) {
+      navigate(getPortalHomePath(activeRole), true);
+      return;
+    }
+
+    if (isProtectedPortal) {
+      if (!signedIn) {
+        navigate(getPortalLoginPath(path), true);
+        return;
+      }
+      if (active && !canRoleAccessPortalPath(path, activeRole, userProfile?.status || null)) {
+        navigate(getPortalHomePath(activeRole), true);
+      }
+    }
+  }, [activeRole, authReady, firebaseUser, isProtectedPortal, navigate, path, userProfile]);
+
+  if (!authReady || (loadingData && Boolean(firebaseUser))) {
     return (
       <div className="min-h-screen bg-[#F9F8F4] flex items-center justify-center text-sm text-[#4B635E]">
         {t('loading')}
@@ -32,56 +70,40 @@ function AppRouter() {
     );
   }
 
-  const isAuthenticatedWorkspace =
-    isSandbox ||
-    (Boolean(firebaseUser) && activeRole !== 'pending' && userProfile?.status !== 'inactive');
-
-  if (!isAuthenticatedWorkspace) {
-    return <AuthScreen />;
+  // Public portal chooser
+  if (path === '/') {
+    return <PortalLanding />;
   }
 
-  const renderSection = () => {
-    switch (activeTab) {
-      case 'dashboard':
-        return <DashboardView onNavigate={setActiveTab} />;
-      case 'students':
-        return <StudentsView />;
-      case 'academics':
-        return <AcademicsView />;
-      case 'syllabus':
-        return <SyllabusView />;
-      case 'attendance':
-        return <AttendanceView />;
-      case 'weeklyTests':
-        return <WeeklyTestsView />;
-      case 'examinations':
-        return <ExaminationsView />;
-      case 'results':
-        return <ResultsView />;
-      case 'questionBank':
-        return <QuestionBankView />;
-      case 'paperGenerator':
-        return <PaperGeneratorView />;
-      case 'paperChecking':
-        return <PaperCheckingView />;
-      case 'users':
-        return <UsersView />;
-      case 'academicYears':
-        return <AcademicYearsView />;
-      case 'notifications':
-        return <NotificationsView />;
-      case 'settings':
-        return <SettingsAndBackupsView />;
-      default:
-        return <DashboardView onNavigate={setActiveTab} />;
-    }
-  };
+  // Separate authentication and self-registration pages
+  if (path === '/student/login') return <StudentLoginPage />;
+  if (path === '/student/register') return <StudentRegisterPage />;
+  if (path === '/teacher/login') return <TeacherLoginPage />;
+  if (path === '/teacher/register') return <TeacherRegisterPage />;
+  if (path === '/admin/login') return <AdminLoginPage />;
 
-  return (
-    <LayoutShell activeTab={activeTab} onSelectTab={setActiveTab}>
-      {renderSection()}
-    </LayoutShell>
-  );
+  // Pending, rejected, or inactive signed-in users cannot access any portal dashboard
+  if (firebaseUser && (!userProfile || activeRole === 'pending' || userProfile.status !== 'active')) {
+    const portalType: 'student' | 'teacher' | 'admin' = path.startsWith('/admin')
+      ? 'admin'
+      : path.startsWith('/teacher')
+      ? 'teacher'
+      : 'student';
+    return <RegistrationStatusScreen portal={portalType} />;
+  }
+
+  // Separate role-isolated portals
+  if (path.startsWith('/student/') && (activeRole === 'student' || activeRole === 'guardian')) {
+    return <StudentPortal currentPath={path} />;
+  }
+  if (path.startsWith('/teacher/') && activeRole === 'teacher') {
+    return <TeacherPortal currentPath={path} />;
+  }
+  if (path.startsWith('/admin/') && activeRole === 'admin') {
+    return <AdminPortal currentPath={path} />;
+  }
+
+  return <PortalLanding />;
 }
 
 export default function App() {

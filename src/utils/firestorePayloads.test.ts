@@ -5,17 +5,22 @@ import {
   applyUserRoleAssignment,
   buildAcademicYearId,
   buildAuditLogPayload,
+  buildStudentRegistrationPayload,
+  buildTeacherRegistrationPayload,
   buildUserProfilePayload,
   canActorModifyUserRole,
+  canRoleAccessPortalPath,
   clampInt,
   clampNumber,
   createEmptyDataset,
+  getPortalHomePath,
   removeClassFromDataset,
   removeCourseFromDataset,
   removeStudentFromDataset,
   removeTeacherFromDataset,
   sanitizeUpdatePatch,
   stripUndefinedDeep,
+  validateRegistrationPassword,
 } from './firestorePayloads';
 
 test('createEmptyDataset returns empty collections and zeroed settings', () => {
@@ -213,3 +218,66 @@ test('applyUserRoleAssignment updates target user role, status, and bounded acce
   assert.deepEqual(updated[1].assignedClassIds, ['cls_ula']);
   assert.deepEqual(updated[1].assignedCourseIds, ['crs_sarf', 'crs_nahw']);
 });
+
+test('buildStudentRegistrationPayload and buildTeacherRegistrationPayload always force pending status and bounded strings', () => {
+  const sReg = buildStudentRegistrationPayload({
+    uid: 'uid_student_1',
+    fullName: '  Maryam Khan  ',
+    fatherName: '  Tariq Khan ',
+    dob: '2010-05-01',
+    address: 'Street 1, Lahore',
+    phone: '03001234567',
+    guardianPhone: '03007654321',
+    email: 'Maryam@Example.com',
+    requestedClassId: 'Darja Ula',
+    photoUrl: undefined,
+    additionalInfo: 'Hifz completed',
+  });
+  assert.equal(sReg.id, 'uid_student_1');
+  assert.equal(sReg.status, 'pending');
+  assert.equal(sReg.email, 'maryam@example.com');
+  assert.equal('photoUrl' in sReg, false);
+
+  const tReg = buildTeacherRegistrationPayload({
+    uid: 'uid_teacher_1',
+    fullName: '  Ustadha Zainab  ',
+    fatherName: 'Ahmed Ali',
+    dob: '1992-01-12',
+    address: 'Block B, Karachi',
+    phone: '03111234567',
+    email: 'Zainab@Example.com',
+    qualifications: 'Shahadat-ul-Alamiyya',
+    teachingExperience: '5 years',
+    specialization: 'Fiqh & Hadith',
+  });
+  assert.equal(tReg.id, 'uid_teacher_1');
+  assert.equal(tReg.status, 'pending');
+  assert.equal(tReg.email, 'zainab@example.com');
+});
+
+test('validateRegistrationPassword enforces minimum length and confirmation match', () => {
+  assert.deepEqual(validateRegistrationPassword('12345', '12345'), { valid: false, reason: 'short' });
+  assert.deepEqual(validateRegistrationPassword('secret12', 'secret34'), { valid: false, reason: 'mismatch' });
+  assert.deepEqual(validateRegistrationPassword('secret12', 'secret12'), { valid: true });
+});
+
+test('portal route guards isolate Student, Teacher, Admin, and pending users', () => {
+  assert.equal(getPortalHomePath('admin'), '/admin/dashboard');
+  assert.equal(getPortalHomePath('teacher'), '/teacher/dashboard');
+  assert.equal(getPortalHomePath('student'), '/student/dashboard');
+  assert.equal(getPortalHomePath('pending'), '/');
+
+  assert.equal(canRoleAccessPortalPath('/student/register', null, null), true);
+  assert.equal(canRoleAccessPortalPath('/teacher/login', null, null), true);
+  assert.equal(canRoleAccessPortalPath('/admin/login', null, null), true);
+
+  assert.equal(canRoleAccessPortalPath('/admin/dashboard', 'student', 'active'), false);
+  assert.equal(canRoleAccessPortalPath('/teacher/dashboard', 'student', 'active'), false);
+  assert.equal(canRoleAccessPortalPath('/student/dashboard', 'student', 'active'), true);
+  assert.equal(canRoleAccessPortalPath('/student/dashboard', 'pending', 'active'), false);
+  assert.equal(canRoleAccessPortalPath('/teacher/dashboard', 'teacher', 'active'), true);
+  assert.equal(canRoleAccessPortalPath('/admin/dashboard', 'teacher', 'active'), false);
+  assert.equal(canRoleAccessPortalPath('/admin/dashboard', 'admin', 'active'), true);
+  assert.equal(canRoleAccessPortalPath('/admin/dashboard', 'admin', 'inactive'), false);
+});
+
