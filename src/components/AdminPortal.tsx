@@ -41,8 +41,9 @@ import {
   SettingsAndBackupsView,
   UsersView,
 } from './AdminOpsViews';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
 
-const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
+const CREST_SRC = crestImg;
 
 const ADMIN_NAV = [
   { path: '/admin/dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },

@@ -45,8 +45,19 @@ service cloud.firestore {
       return list is list && list.size() <= maxSize && (list.size() == 0 || isValidId(list[0]));
     }
 
+    function isValidPhotoUrl(val) {
+      return val is string && val.size() <= 600 && (
+        val == '' ||
+        val.matches('^https://.+') ||
+        val.matches('^http://.+')
+      );
+    }
+
     function isAdmin() {
+      // Primary check: Firebase custom claim (provisioned via Admin SDK on user-owned Blaze projects).
+      // Fallback: verified admins/{uid} marker doc or bootstrapped email until custom claims are migrated.
       return isVerified() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
         ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'maaz.ahsan0017@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -87,13 +98,15 @@ service cloud.firestore {
     // 3. Entity Validation Blueprints
     function isValidUserProfile(d) {
       return d.keys().hasAll(['uid', 'displayName', 'email', 'role', 'status', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'accountType', 'teacherId', 'studentId', 'registrationStatus', 'rejectionRemarks', 'assignedClassIds', 'assignedCourseIds', 'linkedStudentIds', 'preferredLanguage', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'accountType', 'teacherId', 'studentId', 'registrationStatus', 'accountStatus', 'emailVerified', 'rejectionRemarks', 'assignedClassIds', 'assignedCourseIds', 'linkedStudentIds', 'preferredLanguage', 'status', 'createdAt', 'updatedAt'])
         && isValidId(d.uid)
         && isNonEmptyStr(d.displayName, 120)
         && isNonEmptyStr(d.email, 160)
         && d.role in ['admin', 'teacher', 'student', 'guardian', 'pending']
         && d.status in ['active', 'inactive']
         && (!('accountType' in d) || d.accountType in ['student', 'teacher', 'guardian', 'admin'])
+        && (!('accountStatus' in d) || d.accountStatus in ['active', 'inactive', 'suspended'])
+        && (!('emailVerified' in d) || d.emailVerified is bool)
         && (!('teacherId' in d) || isOptionalStr(d.teacherId, 128))
         && (!('studentId' in d) || isOptionalStr(d.studentId, 128))
         && (!('registrationStatus' in d) || d.registrationStatus in ['pending', 'approved', 'rejected'])
@@ -118,7 +131,7 @@ service cloud.firestore {
         && isNonEmptyStr(d.email, 160)
         && isNonEmptyStr(d.requestedClassId, 128)
         && d.status in ['pending', 'approved', 'rejected']
-        && (!('photoUrl' in d) || isOptionalStr(d.photoUrl, 600))
+        && (!('photoUrl' in d) || isValidPhotoUrl(d.photoUrl))
         && (!('additionalInfo' in d) || isOptionalStr(d.additionalInfo, 500))
         && (!('reviewedByUid' in d) || isOptionalStr(d.reviewedByUid, 128))
         && (!('reviewedAt' in d) || isOptionalStr(d.reviewedAt, 40))
@@ -140,7 +153,7 @@ service cloud.firestore {
         && isNonEmptyStr(d.teachingExperience, 200)
         && isNonEmptyStr(d.specialization, 200)
         && d.status in ['pending', 'approved', 'rejected']
-        && (!('photoUrl' in d) || isOptionalStr(d.photoUrl, 600))
+        && (!('photoUrl' in d) || isValidPhotoUrl(d.photoUrl))
         && (!('additionalInfo' in d) || isOptionalStr(d.additionalInfo, 500))
         && (!('reviewedByUid' in d) || isOptionalStr(d.reviewedByUid, 128))
         && (!('reviewedAt' in d) || isOptionalStr(d.reviewedAt, 40))
@@ -194,13 +207,14 @@ service cloud.firestore {
 
     function isValidTeacher(d) {
       return d.keys().hasAll(['id', 'uid', 'name', 'assignedClassIds', 'assignedCourseIds', 'status', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'uid', 'name', 'email', 'phone', 'qualification', 'assignedClassIds', 'assignedCourseIds', 'status', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'uid', 'name', 'email', 'phone', 'qualification', 'assignedClassIds', 'assignedCourseIds', 'status', 'employmentStatus', 'createdAt', 'updatedAt'])
         && isValidId(d.id)
         && isValidId(d.uid)
         && isNonEmptyStr(d.name, 120)
         && isBoundedIdList(d.assignedClassIds, 20)
         && isBoundedIdList(d.assignedCourseIds, 30)
         && d.status in ['active', 'inactive']
+        && (!('employmentStatus' in d) || d.employmentStatus in ['active', 'inactive', 'on_leave', 'terminated'])
         && (!('email' in d) || isOptionalStr(d.email, 160))
         && (!('phone' in d) || isOptionalStr(d.phone, 40))
         && (!('qualification' in d) || isOptionalStr(d.qualification, 160));
@@ -228,12 +242,12 @@ service cloud.firestore {
         && isValidId(d.classId)
         && isValidId(d.academicYearId)
         && isNonEmptyStr(d.admissionDate, 20)
-        && d.status in ['active', 'archived', 'graduated']
+        && d.status in ['active', 'archived', 'graduated', 'transferred', 'withdrawn']
         && (!('dob' in d) || isOptionalStr(d.dob, 20))
         && (!('address' in d) || isOptionalStr(d.address, 300))
         && (!('phone' in d) || isOptionalStr(d.phone, 40))
         && (!('guardianPhone' in d) || isOptionalStr(d.guardianPhone, 40))
-        && (!('photoUrl' in d) || isOptionalStr(d.photoUrl, 600))
+        && (!('photoUrl' in d) || isValidPhotoUrl(d.photoUrl))
         && (!('studentUid' in d) || isOptionalStr(d.studentUid, 128))
         && (!('guardianUid' in d) || isOptionalStr(d.guardianUid, 128))
         && (!('remarks' in d) || isOptionalStr(d.remarks, 500));
@@ -247,7 +261,7 @@ service cloud.firestore {
         && isValidId(d.classId)
         && isValidId(d.academicYearId)
         && d.rollNumber is int && d.rollNumber >= 1 && d.rollNumber <= 99999
-        && d.status in ['active', 'archived', 'promoted'];
+        && d.status in ['active', 'completed', 'transferred', 'withdrawn', 'archived', 'promoted'];
     }
 
     function isValidSyllabus(d) {
@@ -319,7 +333,7 @@ service cloud.firestore {
 
     function isValidMarkEntry(d) {
       return d.keys().hasAll(['id', 'assessmentType', 'assessmentId', 'studentId', 'classId', 'courseId', 'academicYearId', 'obtainedMarks', 'totalMarks', 'passingMarks', 'percentage', 'passed', 'enteredByUid', 'status', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'assessmentType', 'assessmentId', 'studentId', 'classId', 'courseId', 'academicYearId', 'obtainedMarks', 'totalMarks', 'passingMarks', 'percentage', 'passed', 'enteredByUid', 'status', 'teacherRemarks', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'assessmentType', 'assessmentId', 'studentId', 'classId', 'courseId', 'academicYearId', 'obtainedMarks', 'totalMarks', 'passingMarks', 'percentage', 'passed', 'entryStatus', 'enteredByUid', 'status', 'teacherRemarks', 'createdAt', 'updatedAt'])
         && isValidId(d.id)
         && d.assessmentType in ['weekly', 'exam']
         && isValidId(d.assessmentId)
@@ -332,6 +346,7 @@ service cloud.firestore {
         && d.passingMarks is number && d.passingMarks >= 0 && d.passingMarks <= d.totalMarks
         && d.percentage is number && d.percentage >= 0 && d.percentage <= 100
         && d.passed is bool
+        && (!('entryStatus' in d) || d.entryStatus in ['present_graded', 'absent', 'exempted', 'missing', 'not_conducted', 'cancelled'])
         && isValidId(d.enteredByUid)
         && d.status in ['draft', 'submitted', 'approved', 'rejected']
         && (!('teacherRemarks' in d) || isOptionalStr(d.teacherRemarks, 300));
@@ -339,7 +354,7 @@ service cloud.firestore {
 
     function isValidCompiledResult(d) {
       return d.keys().hasAll(['id', 'studentId', 'classId', 'academicYearId', 'weightedPercentage', 'totalObtained', 'totalMax', 'grade', 'passed', 'classPosition', 'needsImprovement', 'attendancePercentage', 'approvalStatus', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'studentId', 'classId', 'academicYearId', 'weeklyPercentage', 'midtermPercentage', 'finalPercentage', 'weightedPercentage', 'totalObtained', 'totalMax', 'grade', 'passed', 'classPosition', 'needsImprovement', 'attendancePercentage', 'teacherRemarks', 'approvalStatus', 'approvedByUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'studentId', 'classId', 'academicYearId', 'weeklyPercentage', 'midtermPercentage', 'finalPercentage', 'weightedPercentage', 'totalObtained', 'totalMax', 'grade', 'passed', 'classPosition', 'needsImprovement', 'attendancePercentage', 'teacherRemarks', 'approvalStatus', 'approvedByUid', 'publishedByUid', 'publishedAt', 'calculationVersion', 'correctionReason', 'completenessWarnings', 'createdAt', 'updatedAt'])
         && isValidId(d.id)
         && isValidId(d.studentId)
         && isValidId(d.classId)
@@ -349,15 +364,20 @@ service cloud.firestore {
         && (!('finalPercentage' in d) || (d.finalPercentage is number && d.finalPercentage >= 0 && d.finalPercentage <= 100))
         && d.weightedPercentage is number && d.weightedPercentage >= 0 && d.weightedPercentage <= 100
         && d.totalObtained is number && d.totalObtained >= 0
-        && d.totalMax is number && d.totalMax > 0
+        && d.totalMax is number && d.totalMax >= 0
         && isNonEmptyStr(d.grade, 12)
         && d.passed is bool
         && d.classPosition is int && d.classPosition >= 1 && d.classPosition <= 9999
         && d.needsImprovement is bool
         && d.attendancePercentage is number && d.attendancePercentage >= 0 && d.attendancePercentage <= 100
-        && d.approvalStatus in ['pending', 'approved', 'rejected']
+        && d.approvalStatus in ['draft', 'calculated', 'pending_approval', 'approved', 'published', 'corrected', 'pending', 'rejected']
         && (!('teacherRemarks' in d) || isOptionalStr(d.teacherRemarks, 400))
-        && (!('approvedByUid' in d) || isOptionalStr(d.approvedByUid, 128));
+        && (!('approvedByUid' in d) || isOptionalStr(d.approvedByUid, 128))
+        && (!('publishedByUid' in d) || isOptionalStr(d.publishedByUid, 128))
+        && (!('publishedAt' in d) || isOptionalStr(d.publishedAt, 40))
+        && (!('calculationVersion' in d) || isOptionalStr(d.calculationVersion, 24))
+        && (!('correctionReason' in d) || isOptionalStr(d.correctionReason, 400))
+        && (!('completenessWarnings' in d) || (d.completenessWarnings is list && d.completenessWarnings.size() <= 10));
     }
 
     function isValidReportCard(d) {
@@ -369,7 +389,7 @@ service cloud.firestore {
         && isValidId(d.classId)
         && isValidId(d.academicYearId)
         && d.language in ['en', 'ur']
-        && d.approvalStatus in ['pending', 'approved']
+        && d.approvalStatus in ['pending', 'approved', 'published']
         && isValidId(d.generatedByUid);
     }
 
@@ -395,7 +415,7 @@ service cloud.firestore {
 
     function isValidGeneratedPaper(d) {
       return d.keys().hasAll(['id', 'titleEn', 'classId', 'courseId', 'academicYearId', 'language', 'durationMinutes', 'totalMarks', 'questions', 'teacherUid', 'approvedByTeacher', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'titleEn', 'titleUr', 'classId', 'courseId', 'academicYearId', 'bookName', 'chapterTopic', 'language', 'durationMinutes', 'totalMarks', 'difficulty', 'questions', 'teacherUid', 'approvedByTeacher', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'titleEn', 'titleUr', 'classId', 'courseId', 'academicYearId', 'bookName', 'chapterTopic', 'language', 'durationMinutes', 'totalMarks', 'difficulty', 'questions', 'teacherUid', 'approvedByTeacher', 'aiModel', 'verificationPending', 'createdAt', 'updatedAt'])
         && isValidId(d.id)
         && isNonEmptyStr(d.titleEn, 200)
         && isValidId(d.classId)
@@ -410,12 +430,14 @@ service cloud.firestore {
         && (!('titleUr' in d) || isOptionalStr(d.titleUr, 200))
         && (!('bookName' in d) || isOptionalStr(d.bookName, 160))
         && (!('chapterTopic' in d) || isOptionalStr(d.chapterTopic, 200))
-        && (!('difficulty' in d) || d.difficulty in ['easy', 'medium', 'hard', 'mixed']);
+        && (!('difficulty' in d) || d.difficulty in ['easy', 'medium', 'hard', 'mixed'])
+        && (!('aiModel' in d) || isOptionalStr(d.aiModel, 80))
+        && (!('verificationPending' in d) || d.verificationPending is bool);
     }
 
     function isValidAnswerSheet(d) {
       return d.keys().hasAll(['id', 'studentId', 'classId', 'courseId', 'academicYearId', 'mode', 'maxMarks', 'status', 'teacherUid', 'createdAt', 'updatedAt'])
-        && d.keys().hasOnly(['id', 'paperId', 'studentId', 'classId', 'courseId', 'academicYearId', 'mode', 'fileName', 'storageUrl', 'extractedText', 'aiSuggestedMarks', 'maxMarks', 'aiExplanation', 'teacherFinalMarks', 'teacherFeedback', 'status', 'teacherUid', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'paperId', 'studentId', 'classId', 'courseId', 'academicYearId', 'mode', 'fileName', 'storageUrl', 'fileHash', 'extractedText', 'aiSuggestedMarks', 'maxMarks', 'aiExplanation', 'aiModel', 'markingSchemeVersion', 'teacherFinalMarks', 'teacherFeedback', 'reviewedByUid', 'reviewedAt', 'revisionCount', 'status', 'teacherUid', 'createdAt', 'updatedAt'])
         && isValidId(d.id)
         && isValidId(d.studentId)
         && isValidId(d.classId)
@@ -427,12 +449,18 @@ service cloud.firestore {
         && isValidId(d.teacherUid)
         && (!('paperId' in d) || isOptionalStr(d.paperId, 128))
         && (!('fileName' in d) || isOptionalStr(d.fileName, 200))
-        && (!('storageUrl' in d) || isOptionalStr(d.storageUrl, 600))
+        && (!('storageUrl' in d) || isValidPhotoUrl(d.storageUrl))
+        && (!('fileHash' in d) || isOptionalStr(d.fileHash, 128))
         && (!('extractedText' in d) || isOptionalStr(d.extractedText, 8000))
         && (!('aiSuggestedMarks' in d) || (d.aiSuggestedMarks is number && d.aiSuggestedMarks >= 0 && d.aiSuggestedMarks <= d.maxMarks))
         && (!('aiExplanation' in d) || isOptionalStr(d.aiExplanation, 2000))
+        && (!('aiModel' in d) || isOptionalStr(d.aiModel, 80))
+        && (!('markingSchemeVersion' in d) || isOptionalStr(d.markingSchemeVersion, 32))
         && (!('teacherFinalMarks' in d) || (d.teacherFinalMarks is number && d.teacherFinalMarks >= 0 && d.teacherFinalMarks <= d.maxMarks))
-        && (!('teacherFeedback' in d) || isOptionalStr(d.teacherFeedback, 1000));
+        && (!('teacherFeedback' in d) || isOptionalStr(d.teacherFeedback, 1000))
+        && (!('reviewedByUid' in d) || isOptionalStr(d.reviewedByUid, 128))
+        && (!('reviewedAt' in d) || isOptionalStr(d.reviewedAt, 40))
+        && (!('revisionCount' in d) || (d.revisionCount is int && d.revisionCount >= 0 && d.revisionCount <= 100));
     }
 
     function isValidNotification(d) {
@@ -453,14 +481,18 @@ service cloud.firestore {
 
     function isValidAuditLog(d) {
       return d.keys().hasAll(['id', 'action', 'entityType', 'entityId', 'actorUid', 'actorRole', 'details', 'createdAt'])
-        && d.keys().hasOnly(['id', 'action', 'entityType', 'entityId', 'actorUid', 'actorRole', 'details', 'createdAt'])
+        && d.keys().hasOnly(['id', 'action', 'entityType', 'entityId', 'actorUid', 'actorRole', 'details', 'previousValue', 'newValue', 'reason', 'correlationId', 'createdAt'])
         && isValidId(d.id)
         && isNonEmptyStr(d.action, 120)
         && isNonEmptyStr(d.entityType, 80)
         && isOptionalStr(d.entityId, 128)
         && isValidId(d.actorUid)
         && d.actorRole in ['admin', 'teacher', 'student', 'guardian']
-        && isNonEmptyStr(d.details, 600);
+        && isNonEmptyStr(d.details, 600)
+        && (!('previousValue' in d) || isOptionalStr(d.previousValue, 500))
+        && (!('newValue' in d) || isOptionalStr(d.newValue, 500))
+        && (!('reason' in d) || isOptionalStr(d.reason, 400))
+        && (!('correlationId' in d) || isOptionalStr(d.correlationId, 128));
     }
 
     function isValidSystemSettings(d) {
@@ -480,13 +512,15 @@ service cloud.firestore {
 
     function isValidBackupSnapshot(d) {
       return d.keys().hasAll(['id', 'academicYearId', 'triggeredByUid', 'totalRecords', 'snapshotSummary', 'status', 'createdAt'])
-        && d.keys().hasOnly(['id', 'academicYearId', 'triggeredByUid', 'totalRecords', 'snapshotSummary', 'status', 'createdAt'])
+        && d.keys().hasOnly(['id', 'academicYearId', 'triggeredByUid', 'totalRecords', 'snapshotSummary', 'status', 'checksum', 'backupType', 'createdAt'])
         && isValidId(d.id)
         && isOptionalStr(d.academicYearId, 128)
         && isValidId(d.triggeredByUid)
         && d.totalRecords is int && d.totalRecords >= 0
         && isNonEmptyStr(d.snapshotSummary, 2000)
-        && d.status in ['completed', 'verified'];
+        && d.status in ['pending', 'completed', 'failed']
+        && (!('checksum' in d) || isOptionalStr(d.checksum, 128))
+        && (!('backupType' in d) || d.backupType in ['metadata_snapshot', 'client_json_export', 'gcs_export']);
     }
 
     // 4. Collection Rules
@@ -826,7 +860,7 @@ service cloud.firestore {
             && teacherInClass(existing().classId) && teacherInCourse(existing().courseId)
             && incoming().enteredByUid == request.auth.uid
             && incoming().status in ['draft', 'submitted']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['obtainedMarks', 'percentage', 'passed', 'status', 'teacherRemarks', 'enteredByUid', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['obtainedMarks', 'percentage', 'passed', 'entryStatus', 'status', 'teacherRemarks', 'enteredByUid', 'updatedAt']))
         );
       allow delete: if isValidId(markId) && isAdmin();
     }
@@ -835,25 +869,25 @@ service cloud.firestore {
       allow get: if isValidId(resultId) && (
         isAdmin() ||
         (isTeacher() && resource.data.classId in currentUserData().assignedClassIds) ||
-        (isStudentOrGuardian() && resource.data.approvalStatus == 'approved' && resource.data.studentId in currentUserData().linkedStudentIds)
+        (isStudentOrGuardian() && resource.data.approvalStatus in ['approved', 'published'] && resource.data.studentId in currentUserData().linkedStudentIds)
       );
       allow list: if isAdmin()
         || (isTeacher() && resource.data.classId in currentUserData().assignedClassIds)
-        || (isStudentOrGuardian() && resource.data.approvalStatus == 'approved' && resource.data.studentId in currentUserData().linkedStudentIds);
+        || (isStudentOrGuardian() && resource.data.approvalStatus in ['approved', 'published'] && resource.data.studentId in currentUserData().linkedStudentIds);
       allow create: if isValidId(resultId) && isValidCompiledResult(incoming())
         && incoming().id == resultId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (isAdmin() || (teacherInClass(incoming().classId) && incoming().approvalStatus == 'pending'));
+        && (isAdmin() || (teacherInClass(incoming().classId) && incoming().approvalStatus in ['draft', 'calculated', 'pending', 'pending_approval']));
       allow update: if isValidId(resultId) && isValidCompiledResult(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (existing().approvalStatus != 'approved' && teacherInClass(existing().classId)
-            && incoming().approvalStatus == 'pending'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['weeklyPercentage', 'midtermPercentage', 'finalPercentage', 'weightedPercentage', 'totalObtained', 'totalMax', 'grade', 'passed', 'classPosition', 'needsImprovement', 'attendancePercentage', 'teacherRemarks', 'updatedAt']))
+          (!(existing().approvalStatus in ['approved', 'published']) && teacherInClass(existing().classId)
+            && incoming().approvalStatus in ['draft', 'calculated', 'pending', 'pending_approval']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['weeklyPercentage', 'midtermPercentage', 'finalPercentage', 'weightedPercentage', 'totalObtained', 'totalMax', 'grade', 'passed', 'classPosition', 'needsImprovement', 'attendancePercentage', 'teacherRemarks', 'calculationVersion', 'completenessWarnings', 'updatedAt']))
         );
       allow delete: if isValidId(resultId) && isAdmin();
     }
@@ -898,7 +932,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (isAdmin() || (teacherInCourse(existing().courseId) && existing().teacherUid == request.auth.uid));
-      allow delete: if isValidId(questionId) && (isAdmin() || (isTeacher() && existing().teacherUid == request.auth.uid));
+      allow delete: if isValidId(questionId) && (isAdmin() || (teacherInCourse(existing().courseId) && existing().teacherUid == request.auth.uid));
     }
 
     match /generatedPapers/{paperId} {

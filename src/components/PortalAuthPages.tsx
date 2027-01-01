@@ -16,8 +16,14 @@ import { useI18n } from '../i18n/I18nContext';
 import { useData } from '../context/DataContext';
 import { navigate } from '../lib/router';
 import { getPortalHomePath } from '../utils/firestorePayloads';
+import {
+  reloadAndRefreshCurrentUser,
+  resendVerificationEmail,
+} from '../lib/firebase';
+import { ALLOWED_IMAGE_MIMES, validateUploadFile } from '../services/aiClientService';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
 
-const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
+const CREST_SRC = crestImg;
 
 function formatAuthError(err: unknown, isRtl: boolean): string {
   const code =
@@ -152,7 +158,10 @@ export function RegistrationStatusScreen({ portal }: { portal: 'student' | 'teac
     signOut,
   } = useData();
   const [checking, setChecking] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [verifyFeedback, setVerifyFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const isEmailVerified = firebaseUser?.emailVerified === true;
   const isInactive = userProfile?.status === 'inactive';
   const studentRegStatus = myStudentRegistration?.status;
   const teacherRegStatus = myTeacherRegistration?.status;
@@ -187,10 +196,43 @@ export function RegistrationStatusScreen({ portal }: { portal: 'student' | 'teac
 
   const handleRefresh = async () => {
     setChecking(true);
+    setVerifyFeedback(null);
     try {
+      await reloadAndRefreshCurrentUser();
       await refreshUserProfile();
+    } catch (err) {
+      setVerifyFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to refresh account status.',
+      });
     } finally {
       setChecking(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setResending(true);
+    setVerifyFeedback(null);
+    try {
+      await resendVerificationEmail();
+      setVerifyFeedback({
+        type: 'ok',
+        text: isRtl
+          ? 'تصدیقی ای میل دوبارہ بھیج دی گئی ہے۔ براہِ کرم اپنا ان باکس اور اسپام فولڈر چیک کریں۔'
+          : 'Verification email sent. Please check your inbox and spam folder.',
+      });
+    } catch (err) {
+      setVerifyFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : isRtl
+            ? 'تصدیقی ای میل بھیجنے میں دشواری پیش آئی۔'
+            : 'Could not resend verification email. Please try again later.',
+      });
+    } finally {
+      setResending(false);
     }
   };
 
@@ -213,6 +255,43 @@ export function RegistrationStatusScreen({ portal }: { portal: 'student' | 'teac
           {description}
         </div>
 
+        {firebaseUser && !isEmailVerified && (
+          <div className="p-4 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2 text-xs text-amber-950">
+            <div className="font-bold">
+              {isRtl ? 'ای میل کی تصدیق زیر التواء ہے' : 'Email verification pending'}
+            </div>
+            <p>
+              {isRtl
+                ? 'منظوری کے بعد ڈیش بورڈ تک رسائی کے لیے اپنے ای میل ایڈریس کی تصدیق کریں۔'
+                : 'Please verify your email address to activate full portal access once approved by the Administrator.'}
+            </p>
+            <button
+              type="button"
+              disabled={resending}
+              onClick={handleResendVerification}
+              className="px-3 py-1.5 rounded-lg bg-amber-800 text-white font-semibold hover:bg-amber-900 disabled:opacity-60"
+            >
+              {resending
+                ? t('loading')
+                : isRtl
+                ? 'تصدیقی ای میل دوبارہ بھیجیں'
+                : 'Resend Verification Email'}
+            </button>
+          </div>
+        )}
+
+        {verifyFeedback && (
+          <div
+            className={`p-3 rounded-xl border text-xs ${
+              verifyFeedback.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            {verifyFeedback.text}
+          </div>
+        )}
+
         {isRejected && remarks && (
           <div className="p-4 rounded-xl border border-red-200 bg-white space-y-1">
             <div className="text-xs font-bold text-red-800">{t('rejectionRemarksLabel')}</div>
@@ -226,7 +305,12 @@ export function RegistrationStatusScreen({ portal }: { portal: 'student' | 'teac
             {userProfile?.displayName || firebaseUser?.displayName || '-'}
           </div>
           <div>
-            <strong>{t('emailAddress')}:</strong> {firebaseUser?.email || '-'}
+            <strong>{t('emailAddress')}:</strong> {firebaseUser?.email || '-'}{' '}
+            {firebaseUser && (
+              <span className={isEmailVerified ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                ({isEmailVerified ? (isRtl ? 'تصدیق شدہ' : 'Verified') : (isRtl ? 'غیر تصدیق شدہ' : 'Unverified')})
+              </span>
+            )}
           </div>
           <div>
             <strong>{t('registrationStatusLabel')}:</strong>{' '}
@@ -267,7 +351,7 @@ export function RegistrationStatusScreen({ portal }: { portal: 'student' | 'teac
 
 export function StudentLoginPage() {
   const { t, isRtl } = useI18n();
-  const { signInEmailPassword, signInGoogle, firebaseUser, userProfile } = useData();
+  const { signInEmailPassword, firebaseUser, userProfile } = useData();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -290,18 +374,6 @@ export function StudentLoginPage() {
       if (profile && profile.role !== 'pending' && profile.status === 'active') {
         navigate(getPortalHomePath(profile.role), true);
       }
-    } catch (err) {
-      setError(formatAuthError(err, isRtl));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleGoogle = async () => {
-    setError(null);
-    setSubmitting(true);
-    try {
-      await signInGoogle();
     } catch (err) {
       setError(formatAuthError(err, isRtl));
     } finally {
@@ -349,22 +421,6 @@ export function StudentLoginPage() {
         >
           <LogIn className="w-4 h-4" />
           <span>{submitting ? t('loading') : t('signInWithEmail')}</span>
-        </button>
-
-        <div className="relative py-2 flex items-center gap-3">
-          <div className="h-px flex-1 bg-[#E2E8E5]" />
-          <span className="text-xs text-[#64748B]">{t('orContinueWithGoogle')}</span>
-          <div className="h-px flex-1 bg-[#E2E8E5]" />
-        </div>
-
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={handleGoogle}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-medium text-[#112A26] hover:bg-[#F3F8F7] disabled:opacity-60"
-        >
-          <LogIn className="w-4 h-4 text-[#0D5C53]" />
-          <span>{t('signInWithGoogle')}</span>
         </button>
 
         <div className="pt-3 text-center">
@@ -522,7 +578,7 @@ export function StudentRegisterPage() {
               >
                 <option value="">{t('selectClass')}</option>
                 {classes.map((c) => (
-                  <option key={c.id} value={isRtl ? c.nameUr : c.nameEn}>
+                  <option key={c.id} value={c.id}>
                     {isRtl ? c.nameUr : c.nameEn}
                   </option>
                 ))}
@@ -607,9 +663,21 @@ export function StudentRegisterPage() {
               <span className="truncate">{photoFile ? photoFile.name : isRtl ? 'تصویر منتخب کریں (اختیاری)' : 'Upload photo (optional)'}</span>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="hidden"
-                onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  if (file) {
+                    const check = validateUploadFile(file, ALLOWED_IMAGE_MIMES);
+                    if (!check.valid) {
+                      setError(check.error || 'Invalid photo file.');
+                      setPhotoFile(null);
+                      return;
+                    }
+                    setError(null);
+                  }
+                  setPhotoFile(file);
+                }}
               />
             </label>
           </div>
@@ -648,7 +716,7 @@ export function StudentRegisterPage() {
 
 export function TeacherLoginPage() {
   const { t, isRtl } = useI18n();
-  const { signInEmailPassword, signInGoogle, firebaseUser, userProfile } = useData();
+  const { signInEmailPassword, firebaseUser, userProfile } = useData();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -671,18 +739,6 @@ export function TeacherLoginPage() {
       if (profile && profile.role !== 'pending' && profile.status === 'active') {
         navigate(getPortalHomePath(profile.role), true);
       }
-    } catch (err) {
-      setError(formatAuthError(err, isRtl));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleGoogle = async () => {
-    setError(null);
-    setSubmitting(true);
-    try {
-      await signInGoogle();
     } catch (err) {
       setError(formatAuthError(err, isRtl));
     } finally {
@@ -730,22 +786,6 @@ export function TeacherLoginPage() {
         >
           <LogIn className="w-4 h-4" />
           <span>{submitting ? t('loading') : t('signInWithEmail')}</span>
-        </button>
-
-        <div className="relative py-2 flex items-center gap-3">
-          <div className="h-px flex-1 bg-[#E2E8E5]" />
-          <span className="text-xs text-[#64748B]">{t('orContinueWithGoogle')}</span>
-          <div className="h-px flex-1 bg-[#E2E8E5]" />
-        </div>
-
-        <button
-          type="button"
-          disabled={submitting}
-          onClick={handleGoogle}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-medium text-[#112A26] hover:bg-[#F3F8F7] disabled:opacity-60"
-        >
-          <LogIn className="w-4 h-4 text-[#0B4F4A]" />
-          <span>{t('signInWithGoogle')}</span>
         </button>
 
         <div className="pt-3 text-center">
@@ -983,9 +1023,21 @@ export function TeacherRegisterPage() {
               <span className="truncate">{photoFile ? photoFile.name : isRtl ? 'تصویر منتخب کریں (اختیاری)' : 'Upload photo (optional)'}</span>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 className="hidden"
-                onChange={(e) => setPhotoFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] || null;
+                  if (file) {
+                    const check = validateUploadFile(file, ALLOWED_IMAGE_MIMES);
+                    if (!check.valid) {
+                      setError(check.error || 'Invalid photo file.');
+                      setPhotoFile(null);
+                      return;
+                    }
+                    setError(null);
+                  }
+                  setPhotoFile(file);
+                }}
               />
             </label>
           </div>

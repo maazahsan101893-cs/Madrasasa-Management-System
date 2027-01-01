@@ -1,5 +1,6 @@
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
 import type {
   CompiledResult,
   Course,
@@ -9,7 +10,7 @@ import type {
   Student,
 } from '../types';
 
-const CREST_URL = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
+const CREST_URL = crestImg;
 
 function escapeHtml(str: string): string {
   return str
@@ -36,6 +37,23 @@ async function renderHtmlToPdf(html: string, filename: string, isRtl: boolean) {
   document.body.appendChild(container);
 
   try {
+    if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+      await document.fonts.ready;
+    }
+    const imgs = Array.from(container.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          new Promise<void>((resolve) => {
+            if (img.complete) {
+              resolve();
+              return;
+            }
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          })
+      )
+    );
     const canvas = await html2canvas(container, {
       scale: 2,
       useCORS: true,
@@ -114,7 +132,19 @@ export async function exportReportCardPdf(params: {
           </div>
         </div>
         <div style="text-align:${isUr ? 'left' : 'right'};font-size:12px;color:#334155;">
-          <div><strong>${isUr ? 'منظوری:' : 'Approval:'}</strong> ${params.result.approvalStatus === 'approved' ? (isUr ? 'منظور شدہ' : 'Admin Approved') : (isUr ? 'زیر التواء' : 'Pending')}</div>
+          <div><strong>${isUr ? 'منظوری:' : 'Approval:'}</strong> ${
+            params.result.approvalStatus === 'published'
+              ? isUr
+                ? 'شائع شدہ'
+                : 'Published'
+              : params.result.approvalStatus === 'approved'
+              ? isUr
+                ? 'منظور شدہ'
+                : 'Admin Approved'
+              : isUr
+              ? 'زیر التواء'
+              : 'Pending'
+          }</div>
           <div><strong>${isUr ? 'شناختی نمبر:' : 'Student ID:'}</strong> ${escapeHtml(params.student.studentCode)}</div>
         </div>
       </div>

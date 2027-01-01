@@ -355,7 +355,9 @@ export function StudentsView() {
                       <td className="px-4 py-3">{isRtl ? cls?.nameUr : cls?.nameEn}</td>
                       <td className="px-4 py-3">
                         <span className={`text-xs font-semibold ${st.status === 'active' ? 'text-[#16A34A]' : 'text-[#64748B]'}`}>
-                          {t(st.status)}
+                          {st.status === 'active' || st.status === 'archived' || st.status === 'graduated'
+                            ? t(st.status)
+                            : st.status.charAt(0).toUpperCase() + st.status.slice(1)}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-end">

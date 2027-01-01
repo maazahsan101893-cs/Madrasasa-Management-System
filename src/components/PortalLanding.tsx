@@ -11,8 +11,11 @@ import {
 import { useI18n } from '../i18n/I18nContext';
 import { navigate } from '../lib/router';
 
-const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
-const BANNER_SRC = '/src/assets/images/jamia_portal_banner_1797150207792.jpg';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
+import bannerImg from '../assets/images/jamia_portal_banner_1797150207792.jpg';
+
+const CREST_SRC = crestImg;
+const BANNER_SRC = bannerImg;
 
 export function PortalLanding() {
   const { lang, setLang, t, isRtl } = useI18n();

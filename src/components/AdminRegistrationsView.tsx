@@ -44,11 +44,18 @@ export function AdminRegistrationsView() {
   const pendingStudentCount = studentRegistrations.filter((r) => r.status === 'pending').length;
   const pendingTeacherCount = teacherRegistrations.filter((r) => r.status === 'pending').length;
 
+  const resolveRequestedClassLabel = (requestedClassId: string): string => {
+    const match = classes.find((c) => c.id === requestedClassId);
+    if (match) return isRtl ? match.nameUr : match.nameEn;
+    return requestedClassId;
+  };
+
   const openStudentDetails = (reg: StudentRegistration) => {
     setSelectedStudent(reg);
     setSelectedTeacher(null);
     setApprovalYearId(activeYearId || academicYears[0]?.id || '');
-    setApprovalClassId(classes[0]?.id || '');
+    const matchedClass = classes.find((c) => c.id === reg.requestedClassId);
+    setApprovalClassId(matchedClass?.id || classes[0]?.id || '');
     setRejectRemarks('');
     setShowRejectBox(false);
   };
@@ -188,7 +195,7 @@ export function AdminRegistrationsView() {
                     <td className="px-4 py-3 text-[#4B635E]">{reg.email}</td>
                     <td className="px-4 py-3 font-mono-num text-[#4B635E]">{reg.phone}</td>
                     <td className="px-4 py-3 font-mono-num text-[#4B635E]">{formatRegDate(reg.createdAt)}</td>
-                    <td className="px-4 py-3 text-[#112A26]">{reg.requestedClassId}</td>
+                    <td className="px-4 py-3 text-[#112A26]">{resolveRequestedClassLabel(reg.requestedClassId)}</td>
                     <td className="px-4 py-3">
                       <span
                         className={`text-xs font-semibold uppercase ${
@@ -300,7 +307,7 @@ export function AdminRegistrationsView() {
               <div><dt className="text-[#64748B]">{t('fullName')}</dt><dd className="font-semibold">{selectedStudent.fullName}</dd></div>
               <div><dt className="text-[#64748B]">{t('fatherName')}</dt><dd className="font-semibold">{selectedStudent.fatherName}</dd></div>
               <div><dt className="text-[#64748B]">{t('dob')}</dt><dd className="font-mono-num">{selectedStudent.dob}</dd></div>
-              <div><dt className="text-[#64748B]">{t('requestedClass')}</dt><dd className="font-semibold">{selectedStudent.requestedClassId}</dd></div>
+              <div><dt className="text-[#64748B]">{t('requestedClass')}</dt><dd className="font-semibold">{resolveRequestedClassLabel(selectedStudent.requestedClassId)}</dd></div>
               <div><dt className="text-[#64748B]">{t('phone')}</dt><dd className="font-mono-num">{selectedStudent.phone}</dd></div>
               <div><dt className="text-[#64748B]">{t('guardianPhone')}</dt><dd className="font-mono-num">{selectedStudent.guardianPhone}</dd></div>
               <div className="sm:col-span-2"><dt className="text-[#64748B]">{t('emailAddress')}</dt><dd>{selectedStudent.email}</dd></div>

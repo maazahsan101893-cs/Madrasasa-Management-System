@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle, Download, FileKey, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Download, FileKey, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { useData } from '../context/DataContext';
 import { exportExamPaperPdf } from '../utils/pdfGenerator';
-import type { DifficultyLevel, GeneratedPaper, Language, PaperQuestion, QuestionType } from '../types';
+import { postAuthenticatedJson } from '../services/aiClientService';
+import type { DifficultyLevel, GeneratedPaper, Language, PaperQuestion, QuestionType, ReferenceStatus } from '../types';
 
 export function QuestionBankView() {
   const { t, isRtl } = useI18n();
@@ -251,6 +252,33 @@ export function PaperGeneratorView() {
   const [generating, setGenerating] = useState(false);
   const [draftPaper, setDraftPaper] = useState<Omit<GeneratedPaper, 'id' | 'teacherUid'> | null>(null);
   const [savedPaperId, setSavedPaperId] = useState<string | null>(null);
+  const [validationReport, setValidationReport] = useState<{
+    valid: boolean;
+    errors: string[];
+    warnings: string[];
+    duplicateIndices: number[];
+  } | null>(null);
+
+  const liveDraftErrors = useMemo(() => {
+    if (!draftPaper) return [];
+    const errs: string[] = [];
+    const seen = new Set<string>();
+    if (draftPaper.questions.length === 0) {
+      errs.push('Paper must contain at least one question.');
+    }
+    draftPaper.questions.forEach((q, idx) => {
+      if (!q.questionText.trim()) errs.push(`Q${idx + 1} text is empty.`);
+      if (!Number.isFinite(q.marks) || q.marks <= 0) errs.push(`Q${idx + 1} marks must be greater than 0.`);
+      if (!q.correctAnswer.trim()) errs.push(`Q${idx + 1} is missing a correct answer.`);
+      if (q.questionType === 'mcq' && (!q.options || q.options.length < 2)) {
+        errs.push(`MCQ Q${idx + 1} requires at least 2 options.`);
+      }
+      const norm = q.questionText.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      if (norm && seen.has(norm)) errs.push(`Q${idx + 1} is a duplicate question.`);
+      if (norm) seen.add(norm);
+    });
+    return errs;
+  }, [draftPaper]);
 
   const toggleType = (type: QuestionType) => {
     setSelectedTypes((prev) =>
@@ -279,33 +307,39 @@ export function PaperGeneratorView() {
 
     setGenerating(true);
     setSavedPaperId(null);
+    setValidationReport(null);
     try {
-      const resp = await fetch('/api/ai/generate-paper', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          className: cls?.nameEn || classId,
-          courseName: crs?.nameEn || courseId,
-          bookName,
-          chapterTopic,
-          totalMarks,
-          durationMinutes,
-          questionTypes: selectedTypes,
-          difficulty,
-          language: paperLang,
-          questionCount,
-          bankQuestions: matchingBank,
-        }),
+      const data = await postAuthenticatedJson<{
+        paperTitle?: string;
+        instructions?: string;
+        totalMarks?: number;
+        questions?: Array<Record<string, unknown>>;
+        aiModel?: string;
+        verificationPending?: boolean;
+        validationReport?: {
+          valid: boolean;
+          errors: string[];
+          warnings: string[];
+          duplicateIndices: number[];
+        };
+      }>('/api/ai/generate-paper', {
+        className: cls?.nameEn || classId,
+        courseName: crs?.nameEn || courseId,
+        bookName,
+        chapterTopic,
+        totalMarks,
+        durationMinutes,
+        questionTypes: selectedTypes,
+        difficulty,
+        language: paperLang,
+        questionCount,
+        bankQuestions: matchingBank,
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || 'Failed to generate question paper.');
-      }
 
-      const qs: PaperQuestion[] = (data.questions || []).map((q: Record<string, unknown>, i: number) => ({
+      const qs: PaperQuestion[] = (data.questions || []).map((q, i) => ({
         id: `pq_${Date.now()}_${i}`,
         sourceQuestionId: typeof q.sourceQuestionId === 'string' ? q.sourceQuestionId : undefined,
-        sourceType: q.sourceType === 'bank' ? 'bank' : 'ai_generated',
+        sourceType: q.sourceType === 'bank' ? 'bank' : q.sourceType === 'manual' ? 'manual' : 'ai_generated',
         questionType: (q.questionType as QuestionType) || 'short',
         difficulty: (q.difficulty as DifficultyLevel) || 'medium',
         marks: Number(q.marks) || 0,
@@ -313,8 +347,17 @@ export function PaperGeneratorView() {
         options: Array.isArray(q.options) ? q.options.map(String) : [],
         correctAnswer: String(q.correctAnswer || ''),
         explanation: typeof q.explanation === 'string' ? q.explanation : '',
+        referenceStatus:
+          q.referenceStatus === 'bank_verified' ||
+          q.referenceStatus === 'needs_verification' ||
+          q.referenceStatus === 'manual_teacher'
+            ? (q.referenceStatus as ReferenceStatus)
+            : q.sourceType === 'bank'
+            ? 'bank_verified'
+            : 'needs_verification',
       }));
 
+      setValidationReport(data.validationReport || null);
       setDraftPaper({
         titleEn: String(data.paperTitle || `${crs?.nameEn} Examination`),
         titleUr: paperLang === 'ur' ? String(data.paperTitle || crs?.nameUr) : crs?.nameUr,
@@ -329,8 +372,14 @@ export function PaperGeneratorView() {
         difficulty,
         questions: qs,
         approvedByTeacher: false,
+        aiModel: data.aiModel,
+        verificationPending: Boolean(data.verificationPending),
       });
-      showToast('success', t('saveSuccess'));
+      if (data.validationReport && !data.validationReport.valid) {
+        showToast('error', 'AI draft has validation issues. Review and fix before approving.');
+      } else {
+        showToast('success', 'AI draft ready. Verify all citations before approval.');
+      }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : t('saveError'));
     } finally {
@@ -340,14 +389,19 @@ export function PaperGeneratorView() {
 
   const handleSaveAndApprove = async (approve: boolean) => {
     if (!draftPaper) return;
+    if (approve && liveDraftErrors.length > 0) {
+      showToast('error', liveDraftErrors[0]);
+      return;
+    }
     const computedTotal = draftPaper.questions.reduce((acc, q) => acc + q.marks, 0);
     const saved = await saveGeneratedPaper({
       ...draftPaper,
       totalMarks: computedTotal,
       approvedByTeacher: approve,
+      verificationPending: approve ? false : draftPaper.verificationPending,
     });
     setSavedPaperId(saved.id);
-    setDraftPaper((prev) => (prev ? { ...prev, approvedByTeacher: approve } : null));
+    setDraftPaper((prev) => (prev ? { ...prev, approvedByTeacher: approve, verificationPending: approve ? false : prev.verificationPending } : null));
     showToast('success', approve ? t('paperApproved') : t('saveSuccess'));
   };
 
@@ -462,8 +516,16 @@ export function PaperGeneratorView() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                onClick={() => handleSaveAndApprove(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0D5C53] text-[#0D5C53] text-xs font-semibold hover:bg-[#EEF6F5]"
+              >
+                <span>Save Draft</span>
+              </button>
+              <button
+                type="button"
+                disabled={liveDraftErrors.length > 0}
                 onClick={() => handleSaveAndApprove(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D5C53] text-white text-xs font-semibold hover:bg-[#09433D]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0D5C53] text-white text-xs font-semibold hover:bg-[#09433D] disabled:opacity-50"
               >
                 <CheckCircle className="w-4 h-4" />
                 <span>{t('approvePaper')}</span>
@@ -501,12 +563,55 @@ export function PaperGeneratorView() {
             </div>
           </div>
 
+          {(liveDraftErrors.length > 0 || (validationReport && validationReport.warnings.length > 0)) && (
+            <div className="space-y-2">
+              {liveDraftErrors.length > 0 && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-900 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>Validation Errors (fix before approval):</span>
+                  </div>
+                  <ul className="list-disc ps-5 space-y-0.5">
+                    {liveDraftErrors.map((err, i) => (
+                      <li key={i}>{err}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {validationReport && validationReport.warnings.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>Review Warnings ({validationReport.warnings.length}):</span>
+                  </div>
+                  <ul className="list-disc ps-5 space-y-0.5">
+                    {validationReport.warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="space-y-4">
             {draftPaper.questions.map((q, idx) => (
               <div key={q.id} className="border border-[#E2E8E5] rounded-lg p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs text-[#4B635E]">
-                  <span>
-                    Q{idx + 1} · {t(q.questionType)} · {q.sourceType === 'bank' ? 'Question Bank' : 'AI Drafted'}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B635E]">
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span>
+                      Q{idx + 1} · {t(q.questionType)} · {q.sourceType === 'bank' ? 'Question Bank' : 'AI Drafted'}
+                    </span>
+                    {q.referenceStatus === 'needs_verification' && (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold text-[11px]">
+                        Needs Reference Verification
+                      </span>
+                    )}
+                    {q.referenceStatus === 'bank_verified' && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold text-[11px]">
+                        Bank Verified
+                      </span>
+                    )}
                   </span>
                   <div className="flex items-center gap-2">
                     <input

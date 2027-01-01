@@ -1,13 +1,27 @@
 export type Language = 'en' | 'ur';
 export type UserRole = 'admin' | 'teacher' | 'student' | 'guardian' | 'pending';
 export type RegistrationStatus = 'pending' | 'approved' | 'rejected';
+export type AccountStatus = 'active' | 'inactive' | 'suspended';
+export type EnrollmentStatus = 'active' | 'completed' | 'transferred' | 'withdrawn' | 'archived' | 'promoted';
+export type EmploymentStatus = 'active' | 'inactive' | 'on_leave' | 'terminated';
 export type AccountType = 'student' | 'teacher' | 'guardian' | 'admin';
 export type AttendanceStatus = 'present' | 'absent' | 'leave';
-export type StudentStatus = 'active' | 'archived' | 'graduated';
+export type StudentStatus = 'active' | 'archived' | 'graduated' | 'transferred' | 'withdrawn';
 export type ExamType = 'monthly' | 'quarterly' | 'midterm' | 'pre_final' | 'final' | 'annual_6th';
 export type ExamStatus = 'scheduled' | 'marks_entered' | 'submitted' | 'approved' | 'rejected';
+export type MarkEntryStatus = 'present_graded' | 'absent' | 'exempted' | 'missing' | 'not_conducted' | 'cancelled';
+export type ResultApprovalStatus =
+  | 'draft'
+  | 'calculated'
+  | 'pending_approval'
+  | 'approved'
+  | 'published'
+  | 'corrected'
+  | 'pending'
+  | 'rejected';
 export type QuestionType = 'mcq' | 'fill_blank' | 'true_false' | 'short' | 'detailed';
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+export type ReferenceStatus = 'bank_verified' | 'needs_verification' | 'manual_teacher';
 
 export const MAX_LEN = {
   id: 128,
@@ -31,6 +45,8 @@ export interface UserProfile {
   teacherId?: string;
   studentId?: string;
   registrationStatus?: RegistrationStatus;
+  accountStatus?: AccountStatus;
+  emailVerified?: boolean;
   rejectionRemarks?: string;
   assignedClassIds: string[];
   assignedCourseIds: string[];
@@ -132,6 +148,7 @@ export interface Teacher {
   assignedClassIds: string[];
   assignedCourseIds: string[];
   status: 'active' | 'inactive';
+  employmentStatus?: EmploymentStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -175,7 +192,7 @@ export interface Enrollment {
   classId: string;
   academicYearId: string;
   rollNumber: number;
-  status: 'active' | 'archived' | 'promoted';
+  status: EnrollmentStatus;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -260,6 +277,7 @@ export interface MarkEntry {
   passingMarks: number;
   percentage: number;
   passed: boolean;
+  entryStatus?: MarkEntryStatus;
   enteredByUid: string;
   status: 'draft' | 'submitted' | 'approved' | 'rejected';
   teacherRemarks?: string;
@@ -284,8 +302,13 @@ export interface CompiledResult {
   needsImprovement: boolean;
   attendancePercentage: number;
   teacherRemarks?: string;
-  approvalStatus: 'pending' | 'approved' | 'rejected';
+  approvalStatus: ResultApprovalStatus;
   approvedByUid?: string;
+  publishedByUid?: string;
+  publishedAt?: string;
+  calculationVersion?: string;
+  correctionReason?: string;
+  completenessWarnings?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -297,7 +320,7 @@ export interface ReportCardRecord {
   classId: string;
   academicYearId: string;
   language: Language;
-  approvalStatus: 'pending' | 'approved';
+  approvalStatus: 'pending' | 'approved' | 'published';
   generatedByUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -334,6 +357,7 @@ export interface PaperQuestion {
   options?: string[];
   correctAnswer: string;
   explanation?: string;
+  referenceStatus?: ReferenceStatus;
 }
 
 export interface GeneratedPaper {
@@ -352,6 +376,8 @@ export interface GeneratedPaper {
   questions: PaperQuestion[];
   teacherUid: string;
   approvedByTeacher: boolean;
+  aiModel?: string;
+  verificationPending?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -366,12 +392,18 @@ export interface AnswerSheet {
   mode: 'mcq' | 'written';
   fileName?: string;
   storageUrl?: string;
+  fileHash?: string;
   extractedText?: string;
   aiSuggestedMarks?: number;
   maxMarks: number;
   aiExplanation?: string;
+  aiModel?: string;
+  markingSchemeVersion?: string;
   teacherFinalMarks?: number;
   teacherFeedback?: string;
+  reviewedByUid?: string;
+  reviewedAt?: string;
+  revisionCount?: number;
   status: 'uploaded' | 'ai_reviewed' | 'teacher_finalized';
   teacherUid: string;
   createdAt?: unknown;
@@ -402,6 +434,10 @@ export interface AuditLog {
   actorUid: string;
   actorRole: 'admin' | 'teacher' | 'student' | 'guardian';
   details: string;
+  previousValue?: string;
+  newValue?: string;
+  reason?: string;
+  correlationId?: string;
   createdAt?: unknown;
 }
 
@@ -426,6 +462,8 @@ export interface BackupSnapshot {
   triggeredByUid: string;
   totalRecords: number;
   snapshotSummary: string;
-  status: 'completed' | 'verified';
+  status: 'pending' | 'completed' | 'failed' | 'verified';
+  checksum?: string;
+  backupType?: 'metadata_snapshot' | 'client_json_export' | 'gcs_export';
   createdAt?: unknown;
 }

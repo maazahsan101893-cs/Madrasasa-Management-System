@@ -19,8 +19,9 @@ import { useData } from '../context/DataContext';
 import { navigate } from '../lib/router';
 import { calculateMonthlyAttendancePercentage, calculateSyllabusProgress } from '../utils/academicLogic';
 import { exportReportCardPdf } from '../utils/pdfGenerator';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
 
-const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
+const CREST_SRC = crestImg;
 
 const STUDENT_NAV = [
   { path: '/student/dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },
@@ -58,7 +59,7 @@ export function StudentPortal({ currentPath }: { currentPath: string }) {
   const myStudent =
     students.find(
       (s) => s.studentUid === firebaseUser?.uid || userProfile?.linkedStudentIds.includes(s.id)
-    ) || students[0] || null;
+    ) || null;
 
   const myClass = myStudent ? classes.find((c) => c.id === myStudent.classId) : null;
   const myAttendance = myStudent ? attendance.filter((a) => a.studentId === myStudent.id) : [];
@@ -72,7 +73,11 @@ export function StudentPortal({ currentPath }: { currentPath: string }) {
     ? marks.filter((m) => m.studentId === myStudent.id && m.status === 'approved')
     : [];
   const myApprovedResults = myStudent
-    ? results.filter((r) => r.studentId === myStudent.id && r.approvalStatus === 'approved')
+    ? results.filter(
+        (r) =>
+          r.studentId === myStudent.id &&
+          (r.approvalStatus === 'approved' || r.approvalStatus === 'published')
+      )
     : [];
   const unreadCount = notifications.filter((n) => !n.read).length;
 

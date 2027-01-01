@@ -869,10 +869,11 @@ export function SettingsAndBackupsView() {
     }
   };
 
-  const handleDownloadJson = () => {
-    const exportObj = {
+  const handleDownloadJson = async () => {
+    const payload = {
       exportedAt: new Date().toISOString(),
       institution: 'Jamia Sayeda Fatima Uz Zahra Lil Banat',
+      exportType: 'client_json_export',
       academicYears: data.academicYears,
       classes: data.classes,
       courses: data.courses,
@@ -882,13 +883,25 @@ export function SettingsAndBackupsView() {
       results: data.results,
       questionBank: data.questionBank,
     };
-    const blob = new Blob([JSON.stringify(exportObj, null, 2)], { type: 'application/json' });
+    const jsonString = JSON.stringify(payload, null, 2);
+    let sha256 = '';
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jsonString));
+      sha256 = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      sha256 = '';
+    }
+    const finalContent = JSON.stringify({ ...payload, sha256Checksum: sha256 || undefined }, null, 2);
+    const blob = new Blob([finalContent], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `Jamia_Backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast('success', sha256 ? `JSON export downloaded (SHA-256: ${sha256.slice(0, 12)}…)` : 'JSON export downloaded.');
   };
 
   return (
@@ -972,6 +985,10 @@ export function SettingsAndBackupsView() {
           </div>
         </div>
 
+        <p className="text-xs text-[#4B635E] bg-[#F9F8F4] border border-[#E2E8E5] rounded-lg px-3 py-2">
+          Note: Recording a snapshot logs current record counts in Firestore (<span className="font-mono-num">metadata_snapshot</span>). Use <strong>{t('downloadBackupJson')}</strong> to download a full JSON copy with a SHA-256 checksum. Automated scheduled exports to Cloud Storage require a user-owned Blaze Firebase project.
+        </p>
+
         <div className="divide-y divide-[#E2E8E5] text-xs">
           {backups.map((b) => (
             <div key={b.id} className="py-2.5 flex items-center justify-between gap-4">
@@ -979,7 +996,9 @@ export function SettingsAndBackupsView() {
                 <div className="font-mono-num font-semibold">{b.id}</div>
                 <div className="text-[#4B635E]">{b.snapshotSummary}</div>
               </div>
-              <span className="font-mono-num text-[#16A34A] font-semibold">{b.totalRecords} records ({b.status})</span>
+              <span className="font-mono-num text-[#0D5C53] font-semibold">
+                {b.totalRecords} records ({b.backupType || 'metadata_snapshot'} · {b.status})
+              </span>
             </div>
           ))}
         </div>

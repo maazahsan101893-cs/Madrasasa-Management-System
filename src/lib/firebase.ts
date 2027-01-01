@@ -71,11 +71,7 @@ export async function signInWithGooglePopup() {
 export async function registerWithEmailPassword(email: string, password: string, displayName?: string) {
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
   if (displayName && displayName.trim()) {
-    try {
-      await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) });
-    } catch {
-      // Non-fatal profile name sync
-    }
+    await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 120) });
   }
   return cred;
 }
@@ -84,12 +80,42 @@ export async function signInWithEmailPassword(email: string, password: string) {
   return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
-export async function sendVerificationEmailToUser(user: User) {
-  try {
-    await sendEmailVerification(user);
-  } catch {
-    // Non-fatal: email verification can be retried later
+/**
+ * Sends an email verification link and propagates any failure to the caller
+ * so users receive clear feedback rather than silently assuming delivery.
+ */
+export async function sendVerificationEmailToUser(user: User): Promise<void> {
+  await sendEmailVerification(user);
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('No signed-in user available for verification email.');
   }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadAndRefreshCurrentUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  await auth.currentUser.getIdToken(true);
+  return auth.currentUser;
+}
+
+/**
+ * Builds authenticated headers containing a fresh Firebase ID token
+ * for protected backend routes (/api/ai/*, /api/results/compile).
+ */
+export async function getAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Please sign in to access this service.');
+  }
+  const token = await user.getIdToken(forceRefresh);
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
 }
 
 export async function signOutFirebase() {

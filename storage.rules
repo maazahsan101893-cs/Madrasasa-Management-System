@@ -1,0 +1,82 @@
+rules_version = '2';
+
+// Jamia Sayeda Fatima Uz Zahra Lil Banat — Firebase Storage Security Rules
+//
+// NOTE:
+// - Custom claims (`request.auth.token.admin`, `request.auth.token.role`) require
+//   server-side provisioning via Firebase Admin SDK on a user-owned Blaze project.
+// - Never allow unauthenticated uploads or unrestricted public access to student
+//   photos or answer sheets.
+// - Deploy with: firebase deploy --only storage
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdminClaim() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isTeacherOrAdminClaim() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        request.auth.token.role == 'teacher'
+      );
+    }
+
+    function isAllowedImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+
+    function isAllowedAnswerSheet() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    }
+
+    // Student self-registration profile photos (owner writes own folder; admin reads)
+    match /registrations/students/{uid}/{fileName} {
+      allow read: if isOwner(uid) || isAdminClaim();
+      allow create, update: if isOwner(uid) && isAllowedImage();
+      allow delete: if isOwner(uid) || isAdminClaim();
+    }
+
+    // Teacher self-registration profile photos (owner writes own folder; admin reads)
+    match /registrations/teachers/{uid}/{fileName} {
+      allow read: if isOwner(uid) || isAdminClaim();
+      allow create, update: if isOwner(uid) && isAllowedImage();
+      allow delete: if isOwner(uid) || isAdminClaim();
+    }
+
+    // Enrolled student profile photos (admin-managed; teachers/admins read)
+    match /students/{studentId}/{fileName} {
+      allow read: if isTeacherOrAdminClaim();
+      allow create, update: if isAdminClaim() && isAllowedImage();
+      allow delete: if isAdminClaim();
+    }
+
+    // Uploaded student answer sheets (teachers/admins only; never readable by students)
+    match /answerSheets/{sheetId}/{fileName} {
+      allow read: if isTeacherOrAdminClaim();
+      allow create, update: if isTeacherOrAdminClaim() && isAllowedAnswerSheet();
+      allow delete: if isAdminClaim();
+    }
+
+    // Global deny-by-default fallback
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

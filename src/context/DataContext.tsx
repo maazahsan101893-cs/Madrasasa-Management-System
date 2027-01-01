@@ -43,6 +43,7 @@ import type {
   GeneratedPaper,
   MadrassaClass,
   MarkEntry,
+  MarkEntryStatus,
   NotificationItem,
   QuestionBankItem,
   Student,
@@ -59,9 +60,11 @@ import {
   assignClassPositions,
   calculateMonthlyAttendancePercentage,
   calculateWeightedResult,
+  chunkArray,
   detectConsecutiveAbsences,
   generateStudentId,
   getNextRollNumber,
+  validateMarksBatch,
 } from '../utils/academicLogic';
 import {
   applyUserRoleAssignment,
@@ -173,7 +176,12 @@ interface DataContextValue extends AppDataset {
     courseId: string;
     totalMarks: number;
     passingMarks: number;
-    entries: Array<{ studentId: string; obtainedMarks: number; teacherRemarks?: string }>;
+    entries: Array<{
+      studentId: string;
+      obtainedMarks: number;
+      entryStatus?: MarkEntryStatus;
+      teacherRemarks?: string;
+    }>;
     submitToAdmin: boolean;
   }) => Promise<void>;
   compileClassResults: (classId: string) => Promise<void>;
@@ -372,33 +380,41 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
+      const fetchChunked = async <T extends { id: string }>(
+        path: string,
+        field: string,
+        ids: string[],
+        perChunkLimit: number,
+        extraConstraints: ReturnType<typeof where>[] = []
+      ): Promise<T[]> => {
+        const unique = Array.from(new Set(ids.filter(Boolean)));
+        if (unique.length === 0) return [];
+        const chunks = chunkArray(unique, 10);
+        const merged = new Map<string, T>();
+        for (const chunk of chunks) {
+          const rows = await fetchSafe<T>(
+            path,
+            query(collection(db, path), where(field, 'in', chunk), ...extraConstraints, limit(perChunkLimit))
+          );
+          for (const row of rows) merged.set(row.id, row);
+        }
+        return Array.from(merged.values());
+      };
+
       const academicYears = await fetchSafe<AcademicYear>('academicYears');
       const courses = isTeacher
-        ? profile.assignedCourseIds.length > 0
-          ? await fetchSafe<Course>(
-              'courses',
-              query(collection(db, 'courses'), where('id', 'in', profile.assignedCourseIds.slice(0, 10)), limit(50))
-            )
-          : []
+        ? await fetchChunked<Course>('courses', 'id', profile.assignedCourseIds, 50)
         : await fetchSafe<Course>('courses');
 
       const classes = isTeacher
-        ? profile.assignedClassIds.length > 0
-          ? await fetchSafe<MadrassaClass>(
-              'classes',
-              query(collection(db, 'classes'), where('id', 'in', profile.assignedClassIds.slice(0, 10)), limit(50))
-            )
-          : []
+        ? await fetchChunked<MadrassaClass>('classes', 'id', profile.assignedClassIds, 50)
         : await fetchSafe<MadrassaClass>('classes');
 
       let students: Student[] = [];
       if (isAdmin) {
         students = await fetchSafe<Student>('students');
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        students = await fetchSafe<Student>(
-          'students',
-          query(collection(db, 'students'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
-        );
+        students = await fetchChunked<Student>('students', 'classId', profile.assignedClassIds, 150);
       } else if (isStudentSide) {
         const byUid = isStudent
           ? await fetchSafe<Student>(
@@ -409,13 +425,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               'students',
               query(collection(db, 'students'), where('guardianUid', '==', profile.uid), limit(20))
             );
-        const byLinkedIds =
-          profile.linkedStudentIds.length > 0
-            ? await fetchSafe<Student>(
-                'students',
-                query(collection(db, 'students'), where('id', 'in', profile.linkedStudentIds.slice(0, 10)), limit(20))
-              )
-            : [];
+        const byLinkedIds = await fetchChunked<Student>('students', 'id', profile.linkedStudentIds, 20);
         const merged = new Map<string, Student>();
         for (const st of [...byUid, ...byLinkedIds]) {
           merged.set(st.id, st);
@@ -430,74 +440,38 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         : [];
 
       const syllabus = isTeacher
-        ? profile.assignedClassIds.length > 0
-          ? await fetchSafe<SyllabusItem>(
-              'syllabus',
-              query(collection(db, 'syllabus'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
-            )
-          : []
+        ? await fetchChunked<SyllabusItem>('syllabus', 'classId', profile.assignedClassIds, 150)
         : await fetchSafe<SyllabusItem>('syllabus');
 
       let attendance: AttendanceRecord[] = [];
       if (isAdmin) {
         attendance = await fetchSafe<AttendanceRecord>('attendance', query(collection(db, 'attendance'), limit(200)));
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        attendance = await fetchSafe<AttendanceRecord>(
-          'attendance',
-          query(collection(db, 'attendance'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
-        );
+        attendance = await fetchChunked<AttendanceRecord>('attendance', 'classId', profile.assignedClassIds, 200);
       } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
-        attendance = await fetchSafe<AttendanceRecord>(
-          'attendance',
-          query(collection(db, 'attendance'), where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)), limit(200))
-        );
+        attendance = await fetchChunked<AttendanceRecord>('attendance', 'studentId', profile.linkedStudentIds, 200);
       }
 
       const weeklyTests = isTeacher
-        ? profile.assignedClassIds.length > 0
-          ? await fetchSafe<WeeklyTest>(
-              'weeklyTests',
-              query(collection(db, 'weeklyTests'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
-            )
-          : []
+        ? await fetchChunked<WeeklyTest>('weeklyTests', 'classId', profile.assignedClassIds, 100)
         : await fetchSafe<WeeklyTest>('weeklyTests');
 
       const examinations = isTeacher
-        ? profile.assignedClassIds.length > 0
-          ? await fetchSafe<Examination>(
-              'examinations',
-              query(collection(db, 'examinations'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
-            )
-          : []
+        ? await fetchChunked<Examination>('examinations', 'classId', profile.assignedClassIds, 100)
         : await fetchSafe<Examination>('examinations');
 
       let marks: MarkEntry[] = [];
       if (isAdmin) {
         marks = await fetchSafe<MarkEntry>('marks', query(collection(db, 'marks'), limit(200)));
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        marks = await fetchSafe<MarkEntry>(
-          'marks',
-          query(collection(db, 'marks'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(200))
-        );
+        marks = await fetchChunked<MarkEntry>('marks', 'classId', profile.assignedClassIds, 200);
       } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
-        const weeklyMarks = await fetchSafe<MarkEntry>(
-          'marks',
-          query(
-            collection(db, 'marks'),
-            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
-            where('assessmentType', '==', 'weekly'),
-            limit(100)
-          )
-        );
-        const approvedMarks = await fetchSafe<MarkEntry>(
-          'marks',
-          query(
-            collection(db, 'marks'),
-            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
-            where('status', '==', 'approved'),
-            limit(100)
-          )
-        );
+        const weeklyMarks = await fetchChunked<MarkEntry>('marks', 'studentId', profile.linkedStudentIds, 100, [
+          where('assessmentType', '==', 'weekly'),
+        ]);
+        const approvedMarks = await fetchChunked<MarkEntry>('marks', 'studentId', profile.linkedStudentIds, 100, [
+          where('status', '==', 'approved'),
+        ]);
         const mergedMarks = new Map<string, MarkEntry>();
         for (const m of [...weeklyMarks, ...approvedMarks]) mergedMarks.set(m.id, m);
         marks = Array.from(mergedMarks.values());
@@ -507,47 +481,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       if (isAdmin) {
         results = await fetchSafe<CompiledResult>('results');
       } else if (isTeacher && profile.assignedClassIds.length > 0) {
-        results = await fetchSafe<CompiledResult>(
-          'results',
-          query(collection(db, 'results'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(150))
-        );
+        results = await fetchChunked<CompiledResult>('results', 'classId', profile.assignedClassIds, 150);
       } else if (isStudentSide && profile.linkedStudentIds.length > 0) {
-        results = await fetchSafe<CompiledResult>(
-          'results',
-          query(
-            collection(db, 'results'),
-            where('studentId', 'in', profile.linkedStudentIds.slice(0, 10)),
-            where('approvalStatus', '==', 'approved'),
-            limit(50)
-          )
-        );
+        results = await fetchChunked<CompiledResult>('results', 'studentId', profile.linkedStudentIds, 50, [
+          where('approvalStatus', 'in', ['approved', 'published']),
+        ]);
       }
 
       const questionBank = isAdmin
         ? await fetchSafe<QuestionBankItem>('questionBank')
         : isTeacher && profile.assignedCourseIds.length > 0
-        ? await fetchSafe<QuestionBankItem>(
-            'questionBank',
-            query(collection(db, 'questionBank'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(150))
-          )
+        ? await fetchChunked<QuestionBankItem>('questionBank', 'courseId', profile.assignedCourseIds, 150)
         : [];
 
       const generatedPapers = isAdmin
         ? await fetchSafe<GeneratedPaper>('generatedPapers')
         : isTeacher && profile.assignedCourseIds.length > 0
-        ? await fetchSafe<GeneratedPaper>(
-            'generatedPapers',
-            query(collection(db, 'generatedPapers'), where('courseId', 'in', profile.assignedCourseIds.slice(0, 10)), limit(100))
-          )
+        ? await fetchChunked<GeneratedPaper>('generatedPapers', 'courseId', profile.assignedCourseIds, 100)
         : [];
 
       const answerSheets = isAdmin
         ? await fetchSafe<AnswerSheet>('answerSheets')
         : isTeacher && profile.assignedClassIds.length > 0
-        ? await fetchSafe<AnswerSheet>(
-            'answerSheets',
-            query(collection(db, 'answerSheets'), where('classId', 'in', profile.assignedClassIds.slice(0, 10)), limit(100))
-          )
+        ? await fetchChunked<AnswerSheet>('answerSheets', 'classId', profile.assignedClassIds, 100)
         : [];
 
       const notifications = isAdmin
@@ -903,7 +859,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await registerWithEmailPassword(input.email, input.password, input.fullName);
       const uid = cred.user.uid;
-      await sendVerificationEmailToUser(cred.user);
+      try {
+        await sendVerificationEmailToUser(cred.user);
+      } catch (emailErr) {
+        console.warn('Student verification email could not be sent:', emailErr);
+        showToast('error', 'Account saved, but verification email could not be sent. Use Resend on the status screen.');
+      }
 
       let photoUrl: string | undefined;
       if (input.photoFile) {
@@ -995,7 +956,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await registerWithEmailPassword(input.email, input.password, input.fullName);
       const uid = cred.user.uid;
-      await sendVerificationEmailToUser(cred.user);
+      try {
+        await sendVerificationEmailToUser(cred.user);
+      } catch (emailErr) {
+        console.warn('Teacher verification email could not be sent:', emailErr);
+        showToast('error', 'Account saved, but verification email could not be sent. Use Resend on the status screen.');
+      }
 
       let photoUrl: string | undefined;
       if (input.photoFile) {
@@ -2061,10 +2027,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     entries,
     submitToAdmin,
   }) => {
+    const validation = validateMarksBatch({
+      totalMarks,
+      passingMarks,
+      entries: entries.map((e) => ({
+        studentId: e.studentId,
+        obtainedMarks: e.entryStatus && e.entryStatus !== 'present_graded' ? null : e.obtainedMarks,
+        entryStatus: e.entryStatus,
+      })),
+    });
+    if (!validation.valid) {
+      throw new Error(validation.errors[0]);
+    }
+
     const status = submitToAdmin ? 'submitted' : 'draft';
     const nextMarks: MarkEntry[] = entries.map((e) => {
-      const clamped = Math.max(0, Math.min(totalMarks, e.obtainedMarks));
-      const pct = totalMarks > 0 ? Math.round((clamped / totalMarks) * 1000) / 10 : 0;
+      const entryStatus: MarkEntryStatus = e.entryStatus || 'present_graded';
+      const clamped =
+        entryStatus === 'present_graded' ? Math.max(0, Math.min(totalMarks, e.obtainedMarks)) : 0;
+      const pct =
+        entryStatus === 'present_graded' && totalMarks > 0
+          ? Math.round((clamped / totalMarks) * 1000) / 10
+          : 0;
       return {
         id: `mrk_${assessmentType}_${assessmentId}_${e.studentId}`,
         assessmentType,
@@ -2077,7 +2061,8 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         totalMarks,
         passingMarks,
         percentage: pct,
-        passed: clamped >= passingMarks,
+        passed: entryStatus === 'present_graded' ? clamped >= passingMarks : false,
+        entryStatus,
         enteredByUid: currentActorUid,
         status,
         teacherRemarks: e.teacherRemarks || '',
@@ -2110,6 +2095,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               obtainedMarks: m.obtainedMarks,
               percentage: m.percentage,
               passed: m.passed,
+              entryStatus: m.entryStatus,
               status: m.status,
               teacherRemarks: m.teacherRemarks || '',
               enteredByUid: m.enteredByUid,
@@ -2151,7 +2137,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
     const draftResults: CompiledResult[] = classStudents.map((st) => {
       const stMarks = currentDataset.marks.filter(
-        (m) => m.studentId === st.id && m.academicYearId === activeYearId
+        (m) =>
+          m.studentId === st.id &&
+          m.academicYearId === activeYearId &&
+          (!m.entryStatus || m.entryStatus === 'present_graded')
       );
       const weeklyMarks = stMarks.filter((m) => m.assessmentType === 'weekly');
       const examMarks = stMarks.filter((m) => m.assessmentType === 'exam');
@@ -2201,7 +2190,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         needsImprovement: calc.needsImprovement,
         attendancePercentage: attStats.percentage,
         teacherRemarks: existingRes?.teacherRemarks || (calc.needsImprovement ? 'Extra tutoring recommended.' : 'Good academic progress.'),
-        approvalStatus: existingRes?.approvalStatus === 'approved' ? 'approved' : 'pending',
+        approvalStatus:
+          existingRes?.approvalStatus === 'approved' || existingRes?.approvalStatus === 'published'
+            ? existingRes.approvalStatus
+            : 'pending',
+        calculationVersion: calc.calculationVersion,
+        completenessWarnings: calc.warnings.slice(0, 10),
       };
     });
 
@@ -2219,7 +2213,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           const prevRes = currentDataset.results.find((prev) => prev.id === r.id);
           const refDoc = doc(db, 'results', r.id);
           if (prevRes) {
-            if (activeRole === 'teacher' && prevRes.approvalStatus === 'approved') {
+            if (
+              activeRole === 'teacher' &&
+              (prevRes.approvalStatus === 'approved' || prevRes.approvalStatus === 'published')
+            ) {
               continue;
             }
             batch.update(refDoc, {
@@ -2235,7 +2232,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               needsImprovement: r.needsImprovement,
               attendancePercentage: r.attendancePercentage,
               teacherRemarks: r.teacherRemarks || '',
-              approvalStatus: r.approvalStatus,
+              calculationVersion: r.calculationVersion,
+              completenessWarnings: (r.completenessWarnings || []).slice(0, 10),
+              ...(activeRole === 'admin' ? { approvalStatus: r.approvalStatus } : {}),
               updatedAt: serverTimestamp(),
             });
           } else {
@@ -2357,7 +2356,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const saveAnswerSheet = async (sheetInput: Omit<AnswerSheet, 'id' | 'teacherUid'>) => {
     const id = makeId('sht');
-    const sheet: AnswerSheet = { ...sheetInput, id, teacherUid: currentActorUid };
+    const sheet: AnswerSheet = stripUndefinedDeep({ ...sheetInput, id, teacherUid: currentActorUid });
     if (isSandbox) {
       setSeedState((prev) => ({ ...prev, answerSheets: [sheet, ...prev.answerSheets] }));
     } else {
@@ -2738,8 +2737,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       academicYearId: activeYearId,
       triggeredByUid: currentActorUid,
       totalRecords,
-      snapshotSummary: `Students: ${currentDataset.students.length}, Attendance: ${currentDataset.attendance.length}, Marks: ${currentDataset.marks.length}, Results: ${currentDataset.results.length}, Question Bank: ${currentDataset.questionBank.length}`,
-      status: 'verified',
+      snapshotSummary: `Metadata count only (not a GCS backup) — Students: ${currentDataset.students.length}, Attendance: ${currentDataset.attendance.length}, Marks: ${currentDataset.marks.length}, Results: ${currentDataset.results.length}, Question Bank: ${currentDataset.questionBank.length}`,
+      status: 'completed',
+      backupType: 'metadata_snapshot',
     };
 
     if (isSandbox) {
@@ -2755,7 +2755,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.CREATE, `backups/${id}`);
       }
     }
-    await appendAudit('BACKUP_CREATED', 'backups', id, `Created verified snapshot (${totalRecords} records)`);
+    await appendAudit('BACKUP_CREATED', 'backups', id, `Recorded metadata snapshot (${totalRecords} records)`);
     return snap;
   };
 

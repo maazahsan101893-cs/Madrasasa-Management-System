@@ -22,8 +22,9 @@ import { ExaminationsView, WeeklyTestsView } from './ExamsAndResultsView';
 import { SyllabusView } from './SyllabusView';
 import { PaperGeneratorView, QuestionBankView } from './QuestionBankAndPaperView';
 import { PaperCheckingView } from './PaperCheckingView';
+import crestImg from '../assets/images/jamia_crest_emblem_1797150206754.jpg';
 
-const CREST_SRC = '/src/assets/images/jamia_crest_emblem_1797150206754.jpg';
+const CREST_SRC = crestImg;
 
 const TEACHER_NAV = [
   { path: '/teacher/dashboard', labelKey: 'navDashboard', icon: LayoutDashboard },
